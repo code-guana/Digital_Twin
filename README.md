@@ -1,9 +1,5 @@
 # Digital_Twin
-Multi-facility, physics-based digital twin for oilfield surface facilities. Built with Python, Streamlit, and SQLModel to track equipment inventories (wells, tanks, gun barrels, testers, bulks, 2-/3-phase separators) and predict corrosion and remaining asset life under varying crude oil, produced water, chemistry, and pressure regimes.
-
-# Oilfield Facility Digital Twin
-
-A physics-based, multi-facility digital twin for modeling surface production equipment and predicting corrosion-driven degradation over time.
+Multi-facility, physics-based digital twin for oilfield surface facilities. Built with Python, Streamlit, and SQLModel to track equipment inventories (wells, tanks, gun barrels, testers, bulks, 2-/3-phase separators) and predict corrosion-driven degradation over time.
 
 Built with **Python**, **Streamlit**, and **SQLModel (SQLite)**, this app lets operators and engineers save multiple facilities, configure well streams and equipment inventories, and run deterministic remaining-life forecasts using crude oil, produced water, pressure, and metallurgy parameters.
 

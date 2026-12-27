@@ -10,9 +10,10 @@ Lightweight, transparent digital twin for upstream oilfield surface facilities (
 ## Architecture & Directory Map
 - `wiki/equipment_glossary.md` — Karpathy-style plain Markdown reference for oilfield surface equipment.
 - `wiki/corrosion_notes.md` — Oil, produced water, CO₂/H₂S, chloride, and material screening rules.
-- `db_config.py` — Database backend toggle (`local` SQLite vs `turso` LibSQL), schema auto-creation, demo seeding, and CRUD helpers.
+- `db_config.py` — Database backend toggle (`local` SQLite vs `turso` LibSQL), schema auto-creation + safe 3D column migrations, demo seeding, asset/inspection/connection CRUD helpers.
 - `physics.py` — Pure Python engineering equations (no Streamlit or DB imports).
-- `app.py` — Streamlit GUI consuming `db_config.py` and `physics.py`, and rendering `wiki/*.md`.
+- `scene_3d.py` — Pure Python + Plotly parametric 3D facility pad builder (`build_facility_scene`) and single-vessel cutaway builder (`build_vessel_cutaway`).
+- `app.py` — Streamlit GUI consuming `db_config.py`, `physics.py`, and `scene_3d.py`, and rendering `wiki/*.md`.
 - `data/facilities.db` — Auto-created local SQLite database (gitignored).
 - `requirements.txt` — Python dependencies.
 

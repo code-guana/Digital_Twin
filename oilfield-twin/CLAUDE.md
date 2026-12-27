@@ -5,9 +5,10 @@ This repo is a lightweight, transparent oilfield facilities digital twin built w
 ## Key Files
 - `wiki/equipment_glossary.md` — Equipment roles, service envelopes, and dominant damage mechanisms.
 - `wiki/corrosion_notes.md` — Oil/water emulsion, CO₂/H₂S, chloride, material rules, and remaining-life screening notes.
-- `db_config.py` — Backend toggle (`DB_BACKEND=local` or `turso`), schema init, demo seeding, CRUD helpers.
+- `db_config.py` — Backend toggle (`DB_BACKEND=local` or `turso`), schema init + 3D migration, demo seeding, asset/inspection/connection CRUD helpers.
 - `physics.py` — Pure, deterministic corrosion & remaining-life equations (no UI or DB imports).
-- `app.py` — Streamlit GUI (Fleet Overview, Asset Digital Twin & What-If, Asset CRUD, Wiki Viewer/Editor, DB & Equations).
+- `scene_3d.py` — Parametric Plotly 3D pad & translucent vessel cutaway builders (driven by DB geometry & `physics.py` status).
+- `app.py` — Streamlit GUI (Fleet Overview, 3D Facility View, Asset Twin & Simulator, Asset CRUD, Wiki Viewer/Editor, DB & Equations).
 - `data/facilities.db` — Auto-created local SQLite database (gitignored).
 
 ## Conventions

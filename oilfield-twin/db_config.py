@@ -48,6 +48,19 @@ MATERIALS: List[str] = [
 ]
 
 COATING_OPTIONS: List[str] = ["None", "Good", "Fair", "Degraded"]
+ORIENTATION_OPTIONS: List[str] = ["vertical", "horizontal"]
+FLUID_STREAM_TYPES: List[str] = ["Multiphase", "Crude Oil", "Produced Water", "Wet Gas"]
+
+# Default 3D dimensions (ft) & orientation per equipment type
+DEFAULT_GEOMETRY_3D: Dict[str, Dict[str, Any]] = {
+    "Well": {"diameter_ft": 2.0, "length_ft": 10.0, "orientation": "vertical"},
+    "Storage Tank": {"diameter_ft": 14.0, "length_ft": 18.0, "orientation": "vertical"},
+    "Gun Barrel": {"diameter_ft": 12.0, "length_ft": 22.0, "orientation": "vertical"},
+    "Test Separator": {"diameter_ft": 5.0, "length_ft": 14.0, "orientation": "horizontal"},
+    "Bulk Separator": {"diameter_ft": 7.0, "length_ft": 20.0, "orientation": "horizontal"},
+    "2-Phase Separator": {"diameter_ft": 6.0, "length_ft": 16.0, "orientation": "horizontal"},
+    "3-Phase Separator": {"diameter_ft": 7.5, "length_ft": 22.0, "orientation": "horizontal"},
+}
 
 ASSET_COLUMNS: List[str] = [
     "tag",
@@ -72,6 +85,25 @@ ASSET_COLUMNS: List[str] = [
     "inhibitor_efficiency_pct",
     "last_inspection_date",
     "notes",
+    # 3D digital twin layout & parametric vessel geometry
+    "x_ft",
+    "y_ft",
+    "z_ft",
+    "rotation_deg",
+    "diameter_ft",
+    "length_ft",
+    "orientation",
+]
+
+# Columns added after initial scaffold (used for safe SQLite/LibSQL migration)
+MIGRATION_COLUMNS: List[tuple[str, str]] = [
+    ("x_ft", "REAL NOT NULL DEFAULT 0.0"),
+    ("y_ft", "REAL NOT NULL DEFAULT 0.0"),
+    ("z_ft", "REAL NOT NULL DEFAULT 0.0"),
+    ("rotation_deg", "REAL NOT NULL DEFAULT 0.0"),
+    ("diameter_ft", "REAL NOT NULL DEFAULT 6.0"),
+    ("length_ft", "REAL NOT NULL DEFAULT 16.0"),
+    ("orientation", "TEXT NOT NULL DEFAULT 'horizontal'"),
 ]
 
 DEMO_ASSETS: List[Dict[str, Any]] = [
@@ -98,6 +130,13 @@ DEMO_ASSETS: List[Dict[str, Any]] = [
         "inhibitor_efficiency_pct": 75.0,
         "last_inspection_date": "2026-08-15",
         "notes": "Continuous batch-inhibited flowline downstream of choke; UT checked at first elbow.",
+        "x_ft": 0.0,
+        "y_ft": 10.0,
+        "z_ft": 0.0,
+        "rotation_deg": 0.0,
+        "diameter_ft": 2.0,
+        "length_ft": 10.0,
+        "orientation": "vertical",
     },
     {
         "tag": "WL-102",
@@ -122,78 +161,13 @@ DEMO_ASSETS: List[Dict[str, Any]] = [
         "inhibitor_efficiency_pct": 55.0,
         "last_inspection_date": "2026-09-02",
         "notes": "Sour service monitoring priority; schedule NACE MR0175 hardness verification.",
-    },
-    {
-        "tag": "TK-201",
-        "name": "Sales Oil Stock Tank 1",
-        "site": "Battery 1",
-        "equipment_type": "Storage Tank",
-        "service": "Stabilized Crude Oil",
-        "material": "Carbon Steel",
-        "pressure_psig": 0.2,
-        "temp_f": 88.0,
-        "flow_bpd": 1800.0,
-        "gas_mmscfd": 0.05,
-        "water_cut_pct": 1.5,
-        "co2_mol_pct": 1.2,
-        "h2s_ppm": 40.0,
-        "chloride_ppm": 55000.0,
-        "ph": 6.2,
-        "nominal_thk_in": 0.250,
-        "current_thk_in": 0.228,
-        "min_thk_in": 0.125,
-        "coating_status": "Good",
-        "inhibitor_efficiency_pct": 0.0,
-        "last_inspection_date": "2025-11-10",
-        "notes": "Epoxy bottom liner; watch for free-water accumulation & vapor-space H2S.",
-    },
-    {
-        "tag": "TK-202",
-        "name": "Produced Water Tank 1",
-        "site": "Battery 1",
-        "equipment_type": "Storage Tank",
-        "service": "Produced Water (Brine)",
-        "material": "FRP",
-        "pressure_psig": 0.1,
-        "temp_f": 95.0,
-        "flow_bpd": 2400.0,
-        "gas_mmscfd": 0.01,
-        "water_cut_pct": 99.5,
-        "co2_mol_pct": 0.8,
-        "h2s_ppm": 30.0,
-        "chloride_ppm": 105000.0,
-        "ph": 6.4,
-        "nominal_thk_in": 0.375,
-        "current_thk_in": 0.370,
-        "min_thk_in": 0.250,
-        "coating_status": "None",
-        "inhibitor_efficiency_pct": 0.0,
-        "last_inspection_date": "2026-04-20",
-        "notes": "Fiberglass brine tank; verify gas blanket to prevent O2 ingress downstream.",
-    },
-    {
-        "tag": "GB-301",
-        "name": "Central Gun Barrel / Wash Tank",
-        "site": "Battery 1",
-        "equipment_type": "Gun Barrel",
-        "service": "3-Phase Gravity Wash",
-        "material": "Carbon Steel",
-        "pressure_psig": 0.4,
-        "temp_f": 122.0,
-        "flow_bpd": 3200.0,
-        "gas_mmscfd": 0.15,
-        "water_cut_pct": 58.0,
-        "co2_mol_pct": 2.0,
-        "h2s_ppm": 120.0,
-        "chloride_ppm": 78000.0,
-        "ph": 5.6,
-        "nominal_thk_in": 0.312,
-        "current_thk_in": 0.242,
-        "min_thk_in": 0.160,
-        "coating_status": "Fair",
-        "inhibitor_efficiency_pct": 20.0,
-        "last_inspection_date": "2026-03-14",
-        "notes": "Internal water leg and emulsion interface band inspected every turnaround.",
+        "x_ft": 0.0,
+        "y_ft": 32.0,
+        "z_ft": 0.0,
+        "rotation_deg": 0.0,
+        "diameter_ft": 2.0,
+        "length_ft": 10.0,
+        "orientation": "vertical",
     },
     {
         "tag": "TS-401",
@@ -218,6 +192,13 @@ DEMO_ASSETS: List[Dict[str, Any]] = [
         "inhibitor_efficiency_pct": 40.0,
         "last_inspection_date": "2026-07-11",
         "notes": "Sees sweet and sour wells alternately; internal coating showed blistering on last entry.",
+        "x_ft": 26.0,
+        "y_ft": 10.0,
+        "z_ft": 0.0,
+        "rotation_deg": 0.0,
+        "diameter_ft": 5.0,
+        "length_ft": 14.0,
+        "orientation": "horizontal",
     },
     {
         "tag": "BK-501",
@@ -242,6 +223,106 @@ DEMO_ASSETS: List[Dict[str, Any]] = [
         "inhibitor_efficiency_pct": 65.0,
         "last_inspection_date": "2026-06-05",
         "notes": "High-rate manifold vessel; sand jetting system active monthly.",
+        "x_ft": 26.0,
+        "y_ft": 32.0,
+        "z_ft": 0.0,
+        "rotation_deg": 0.0,
+        "diameter_ft": 7.0,
+        "length_ft": 20.0,
+        "orientation": "horizontal",
+    },
+    {
+        "tag": "GB-301",
+        "name": "Central Gun Barrel / Wash Tank",
+        "site": "Battery 1",
+        "equipment_type": "Gun Barrel",
+        "service": "3-Phase Gravity Wash",
+        "material": "Carbon Steel",
+        "pressure_psig": 0.4,
+        "temp_f": 122.0,
+        "flow_bpd": 3200.0,
+        "gas_mmscfd": 0.15,
+        "water_cut_pct": 58.0,
+        "co2_mol_pct": 2.0,
+        "h2s_ppm": 120.0,
+        "chloride_ppm": 78000.0,
+        "ph": 5.6,
+        "nominal_thk_in": 0.312,
+        "current_thk_in": 0.242,
+        "min_thk_in": 0.160,
+        "coating_status": "Fair",
+        "inhibitor_efficiency_pct": 20.0,
+        "last_inspection_date": "2026-03-14",
+        "notes": "Internal water leg and emulsion interface band inspected every turnaround.",
+        "x_ft": 58.0,
+        "y_ft": 21.0,
+        "z_ft": 0.0,
+        "rotation_deg": 0.0,
+        "diameter_ft": 12.0,
+        "length_ft": 22.0,
+        "orientation": "vertical",
+    },
+    {
+        "tag": "TK-201",
+        "name": "Sales Oil Stock Tank 1",
+        "site": "Battery 1",
+        "equipment_type": "Storage Tank",
+        "service": "Stabilized Crude Oil",
+        "material": "Carbon Steel",
+        "pressure_psig": 0.2,
+        "temp_f": 88.0,
+        "flow_bpd": 1800.0,
+        "gas_mmscfd": 0.05,
+        "water_cut_pct": 1.5,
+        "co2_mol_pct": 1.2,
+        "h2s_ppm": 40.0,
+        "chloride_ppm": 55000.0,
+        "ph": 6.2,
+        "nominal_thk_in": 0.250,
+        "current_thk_in": 0.228,
+        "min_thk_in": 0.125,
+        "coating_status": "Good",
+        "inhibitor_efficiency_pct": 0.0,
+        "last_inspection_date": "2025-11-10",
+        "notes": "Epoxy bottom liner; watch for free-water accumulation & vapor-space H2S.",
+        "x_ft": 84.0,
+        "y_ft": 10.0,
+        "z_ft": 0.0,
+        "rotation_deg": 0.0,
+        "diameter_ft": 14.0,
+        "length_ft": 18.0,
+        "orientation": "vertical",
+    },
+    {
+        "tag": "TK-202",
+        "name": "Produced Water Tank 1",
+        "site": "Battery 1",
+        "equipment_type": "Storage Tank",
+        "service": "Produced Water (Brine)",
+        "material": "FRP",
+        "pressure_psig": 0.1,
+        "temp_f": 95.0,
+        "flow_bpd": 2400.0,
+        "gas_mmscfd": 0.01,
+        "water_cut_pct": 99.5,
+        "co2_mol_pct": 0.8,
+        "h2s_ppm": 30.0,
+        "chloride_ppm": 105000.0,
+        "ph": 6.4,
+        "nominal_thk_in": 0.375,
+        "current_thk_in": 0.370,
+        "min_thk_in": 0.250,
+        "coating_status": "None",
+        "inhibitor_efficiency_pct": 0.0,
+        "last_inspection_date": "2026-04-20",
+        "notes": "Fiberglass brine tank; verify gas blanket to prevent O2 ingress downstream.",
+        "x_ft": 84.0,
+        "y_ft": 34.0,
+        "z_ft": 0.0,
+        "rotation_deg": 0.0,
+        "diameter_ft": 14.0,
+        "length_ft": 18.0,
+        "orientation": "vertical",
     },
     {
         "tag": "SP-2P-601",
@@ -266,6 +347,13 @@ DEMO_ASSETS: List[Dict[str, Any]] = [
         "inhibitor_efficiency_pct": 70.0,
         "last_inspection_date": "2026-05-19",
         "notes": "Monitor 12 o'clock top-of-vessel condensation and 6 o'clock liquid sump.",
+        "x_ft": 122.0,
+        "y_ft": 22.0,
+        "z_ft": 0.0,
+        "rotation_deg": 0.0,
+        "diameter_ft": 6.0,
+        "length_ft": 16.0,
+        "orientation": "horizontal",
     },
     {
         "tag": "SP-3P-602",
@@ -290,6 +378,13 @@ DEMO_ASSETS: List[Dict[str, Any]] = [
         "inhibitor_efficiency_pct": 0.0,
         "last_inspection_date": "2026-10-01",
         "notes": "Legacy 316L vessel — flagged for Cl-SCC screening due to >140 °F and high chloride brine.",
+        "x_ft": 154.0,
+        "y_ft": 10.0,
+        "z_ft": 0.0,
+        "rotation_deg": 0.0,
+        "diameter_ft": 7.5,
+        "length_ft": 22.0,
+        "orientation": "horizontal",
     },
     {
         "tag": "SP-3P-603",
@@ -314,7 +409,25 @@ DEMO_ASSETS: List[Dict[str, Any]] = [
         "inhibitor_efficiency_pct": 0.0,
         "last_inspection_date": "2026-10-01",
         "notes": "Upgraded Duplex 2205 twin vessel installed alongside SP-3P-602 for chloride resistance.",
+        "x_ft": 154.0,
+        "y_ft": 34.0,
+        "z_ft": 0.0,
+        "rotation_deg": 0.0,
+        "diameter_ft": 7.5,
+        "length_ft": 22.0,
+        "orientation": "horizontal",
     },
+]
+
+DEMO_CONNECTIONS: List[tuple[str, str, str, str]] = [
+    ("WL-101", "TS-401", "Multiphase", "Test header routing"),
+    ("WL-102", "BK-501", "Multiphase", "Bulk gathering header"),
+    ("TS-401", "BK-501", "Multiphase", "Test discharge to bulk"),
+    ("BK-501", "GB-301", "Multiphase", "Liquid feed to gun barrel"),
+    ("GB-301", "TK-201", "Crude Oil", "Clean oil overflow"),
+    ("GB-301", "TK-202", "Produced Water", "Water leg drain"),
+    ("SP-2P-601", "SP-3P-602", "Multiphase", "Liquid feed Train A"),
+    ("SP-2P-601", "SP-3P-603", "Multiphase", "Liquid feed Train B"),
 ]
 
 DEMO_INSPECTIONS: Dict[str, List[Dict[str, Any]]] = {
@@ -419,8 +532,55 @@ def _rows_to_dicts(cursor: Any) -> List[Dict[str, Any]]:
     return [dict(zip(cols, row)) for row in cursor.fetchall()]
 
 
+def _ensure_3d_columns(conn: Any) -> None:
+    """Safely migrate pre-3D databases by adding missing geometry columns."""
+    cur = conn.execute("PRAGMA table_info(assets)")
+    existing = {row[1] for row in cur.fetchall()}
+    added_any = False
+    for col_name, col_def in MIGRATION_COLUMNS:
+        if col_name not in existing:
+            conn.execute(f"ALTER TABLE assets ADD COLUMN {col_name} {col_def}")
+            added_any = True
+
+    if added_any:
+        # Backfill default layout coordinates for known demo tags if present
+        demo_by_tag = {d["tag"]: d for d in DEMO_ASSETS}
+        cur = conn.execute("SELECT id, tag, equipment_type FROM assets")
+        for asset_id, tag, eq_type in cur.fetchall():
+            if tag in demo_by_tag:
+                d = demo_by_tag[tag]
+                conn.execute(
+                    """
+                    UPDATE assets
+                    SET x_ft=?, y_ft=?, z_ft=?, rotation_deg=?, diameter_ft=?, length_ft=?, orientation=?
+                    WHERE id=?
+                    """,
+                    (
+                        d["x_ft"],
+                        d["y_ft"],
+                        d["z_ft"],
+                        d["rotation_deg"],
+                        d["diameter_ft"],
+                        d["length_ft"],
+                        d["orientation"],
+                        asset_id,
+                    ),
+                )
+            else:
+                g = DEFAULT_GEOMETRY_3D.get(eq_type, {"diameter_ft": 6.0, "length_ft": 16.0, "orientation": "horizontal"})
+                conn.execute(
+                    """
+                    UPDATE assets
+                    SET diameter_ft=?, length_ft=?, orientation=?
+                    WHERE id=?
+                    """,
+                    (g["diameter_ft"], g["length_ft"], g["orientation"], asset_id),
+                )
+        conn.commit()
+
+
 def init_db(seed_if_empty: bool = True) -> None:
-    """Create schema tables if missing and optionally seed demo oilfield assets."""
+    """Create schema tables if missing, migrate 3D columns, and optionally seed demo data."""
     conn = _open_connection()
     try:
         conn.execute(
@@ -449,6 +609,13 @@ def init_db(seed_if_empty: bool = True) -> None:
                 inhibitor_efficiency_pct REAL NOT NULL DEFAULT 0.0,
                 last_inspection_date TEXT NOT NULL DEFAULT '',
                 notes TEXT NOT NULL DEFAULT '',
+                x_ft REAL NOT NULL DEFAULT 0.0,
+                y_ft REAL NOT NULL DEFAULT 0.0,
+                z_ft REAL NOT NULL DEFAULT 0.0,
+                rotation_deg REAL NOT NULL DEFAULT 0.0,
+                diameter_ft REAL NOT NULL DEFAULT 6.0,
+                length_ft REAL NOT NULL DEFAULT 16.0,
+                orientation TEXT NOT NULL DEFAULT 'horizontal',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             )
@@ -469,15 +636,54 @@ def init_db(seed_if_empty: bool = True) -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS connections (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                from_asset_id INTEGER NOT NULL,
+                to_asset_id INTEGER NOT NULL,
+                fluid_type TEXT NOT NULL DEFAULT 'Multiphase',
+                notes TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (from_asset_id) REFERENCES assets(id) ON DELETE CASCADE,
+                FOREIGN KEY (to_asset_id) REFERENCES assets(id) ON DELETE CASCADE
+            )
+            """
+        )
         conn.commit()
+
+        _ensure_3d_columns(conn)
 
         if seed_if_empty:
             cur = conn.execute("SELECT COUNT(*) FROM assets")
             count = cur.fetchone()[0]
             if count == 0:
                 _seed_demo_data(conn)
+            else:
+                cur_c = conn.execute("SELECT COUNT(*) FROM connections")
+                if cur_c.fetchone()[0] == 0:
+                    _seed_demo_connections(conn)
     finally:
         conn.close()
+
+
+def _seed_demo_connections(conn: Any) -> None:
+    now = _now_iso()
+    cur = conn.execute("SELECT id, tag FROM assets")
+    tag_to_id = {tag: int(aid) for aid, tag in cur.fetchall()}
+    for src_tag, dst_tag, fluid_type, notes in DEMO_CONNECTIONS:
+        src_id = tag_to_id.get(src_tag)
+        dst_id = tag_to_id.get(dst_tag)
+        if src_id is None or dst_id is None:
+            continue
+        conn.execute(
+            """
+            INSERT INTO connections (from_asset_id, to_asset_id, fluid_type, notes, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (src_id, dst_id, fluid_type, notes, now),
+        )
+    conn.commit()
 
 
 def _seed_demo_data(conn: Any) -> None:
@@ -518,17 +724,33 @@ def _seed_demo_data(conn: Any) -> None:
                 ),
             )
     conn.commit()
+    _seed_demo_connections(conn)
 
 
 def reset_demo_data() -> None:
-    """Clear all assets/inspections and re-seed demo records."""
+    """Clear all assets/inspections/connections and re-seed demo records."""
     conn = _open_connection()
     try:
+        conn.execute("DELETE FROM connections")
         conn.execute("DELETE FROM inspections")
         conn.execute("DELETE FROM assets")
         _seed_demo_data(conn)
     finally:
         conn.close()
+
+
+def _fill_asset_defaults(data: Dict[str, Any]) -> Dict[str, Any]:
+    eq_type = str(data.get("equipment_type", "Bulk Separator"))
+    geom = DEFAULT_GEOMETRY_3D.get(eq_type, {"diameter_ft": 6.0, "length_ft": 16.0, "orientation": "horizontal"})
+    merged = dict(data)
+    merged.setdefault("x_ft", 0.0)
+    merged.setdefault("y_ft", 0.0)
+    merged.setdefault("z_ft", 0.0)
+    merged.setdefault("rotation_deg", 0.0)
+    merged.setdefault("diameter_ft", geom["diameter_ft"])
+    merged.setdefault("length_ft", geom["length_ft"])
+    merged.setdefault("orientation", geom["orientation"])
+    return merged
 
 
 def list_assets() -> List[Dict[str, Any]]:
@@ -554,10 +776,11 @@ def get_asset(asset_id: int) -> Optional[Dict[str, Any]]:
 
 def create_asset(data: Dict[str, Any]) -> int:
     """Insert a new asset record and return its id."""
+    payload = _fill_asset_defaults(data)
     now = _now_iso()
     cols = ASSET_COLUMNS + ["created_at", "updated_at"]
     placeholders = ", ".join(["?"] * len(cols))
-    values = [data[c] for c in ASSET_COLUMNS] + [now, now]
+    values = [payload[c] for c in ASSET_COLUMNS] + [now, now]
     conn = _open_connection()
     try:
         conn.execute(
@@ -565,7 +788,7 @@ def create_asset(data: Dict[str, Any]) -> int:
             values,
         )
         conn.commit()
-        cur = conn.execute("SELECT id FROM assets WHERE tag = ?", (data["tag"],))
+        cur = conn.execute("SELECT id FROM assets WHERE tag = ?", (payload["tag"],))
         return int(cur.fetchone()[0])
     finally:
         conn.close()
@@ -573,9 +796,10 @@ def create_asset(data: Dict[str, Any]) -> int:
 
 def update_asset(asset_id: int, data: Dict[str, Any]) -> None:
     """Update an existing asset record."""
+    payload = _fill_asset_defaults(data)
     now = _now_iso()
     assignments = ", ".join([f"{c} = ?" for c in ASSET_COLUMNS] + ["updated_at = ?"])
-    values = [data[c] for c in ASSET_COLUMNS] + [now, asset_id]
+    values = [payload[c] for c in ASSET_COLUMNS] + [now, asset_id]
     conn = _open_connection()
     try:
         conn.execute(f"UPDATE assets SET {assignments} WHERE id = ?", values)
@@ -585,7 +809,7 @@ def update_asset(asset_id: int, data: Dict[str, Any]) -> None:
 
 
 def delete_asset(asset_id: int) -> None:
-    """Delete an asset and its cascaded inspections."""
+    """Delete an asset and its cascaded inspections & piping connections."""
     conn = _open_connection()
     try:
         conn.execute("DELETE FROM assets WHERE id = ?", (asset_id,))
@@ -651,6 +875,56 @@ def add_inspection(
                 """,
                 (measured_thk_in, inspection_date, now, asset_id),
             )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def list_connections() -> List[Dict[str, Any]]:
+    """Return all piping connections joined with source/destination tags."""
+    conn = _open_connection()
+    try:
+        cur = conn.execute(
+            """
+            SELECT c.*, a1.tag AS from_tag, a2.tag AS to_tag
+            FROM connections c
+            JOIN assets a1 ON a1.id = c.from_asset_id
+            JOIN assets a2 ON a2.id = c.to_asset_id
+            ORDER BY c.id ASC
+            """
+        )
+        return _rows_to_dicts(cur)
+    finally:
+        conn.close()
+
+
+def create_connection(
+    from_asset_id: int,
+    to_asset_id: int,
+    fluid_type: str = "Multiphase",
+    notes: str = "",
+) -> None:
+    """Add a piping connection between two facility assets."""
+    now = _now_iso()
+    conn = _open_connection()
+    try:
+        conn.execute(
+            """
+            INSERT INTO connections (from_asset_id, to_asset_id, fluid_type, notes, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (from_asset_id, to_asset_id, fluid_type, notes, now),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def delete_connection(connection_id: int) -> None:
+    """Delete one piping connection by id."""
+    conn = _open_connection()
+    try:
+        conn.execute("DELETE FROM connections WHERE id = ?", (connection_id,))
         conn.commit()
     finally:
         conn.close()

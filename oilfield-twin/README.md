@@ -14,8 +14,9 @@ oilfield-twin/
 │   └── corrosion_notes.md        # Oil, water, CO2/H2S, chloride & material rules
 ├── data/
 │   └── facilities.db             # Local SQLite database (auto-created on first run)
-├── db_config.py                  # Toggle local SQLite vs cloud LibSQL/Turso
+├── db_config.py                  # Toggle local SQLite vs cloud LibSQL/Turso + 3D layout & piping
 ├── physics.py                    # Transparent corrosion & remaining-life equations
+├── scene_3d.py                   # Parametric Plotly 3D facility pad & vessel cutaway builders
 ├── app.py                        # Streamlit GUI
 ├── requirements.txt
 └── .env.example

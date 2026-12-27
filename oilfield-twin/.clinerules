@@ -5,8 +5,9 @@ You are working on an upstream oilfield facilities digital twin (wells, storage 
 ## Repository Structure
 - `.github/copilot-instructions.md`, `CLAUDE.md`, `.clinerules` — AI assistant instructions.
 - `wiki/equipment_glossary.md` & `wiki/corrosion_notes.md` — Karpathy-style plain Markdown domain notes.
-- `db_config.py` — Toggle between local SQLite (`data/facilities.db`) and cloud LibSQL/Turso via `DB_BACKEND`.
+- `db_config.py` — Toggle between local SQLite (`data/facilities.db`) and cloud LibSQL/Turso via `DB_BACKEND`, plus 3D asset geometry and piping `connections`.
 - `physics.py` — Transparent, unit-explicit corrosion and remaining-life equations (pure Python, no Streamlit/DB imports).
+- `scene_3d.py` — Parametric Plotly 3D pad scene and single-vessel cutaway builders (no Streamlit/DB imports).
 - `app.py` — Streamlit GUI.
 - `requirements.txt` — Minimal, Windows-friendly Python dependencies.
 

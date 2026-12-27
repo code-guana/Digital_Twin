@@ -18,17 +18,12 @@ import streamlit as st
 
 import db_config
 import physics
+import scene_3d
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 WIKI_DIR = PROJECT_ROOT / "wiki"
 
-STATUS_COLORS = {
-    "Retire / Below t_min": "#8B0000",
-    "Critical": "#D64545",
-    "Watch": "#E09F3E",
-    "Healthy": "#2A9D8F",
-}
-
+STATUS_COLORS = scene_3d.STATUS_COLORS
 ALERT_ORDER = {"critical": 0, "warning": 1, "info": 2}
 
 
@@ -53,16 +48,26 @@ def _top_alert_label(alerts: List[physics.MaterialRuleAlert]) -> str:
     return f"[{prefix}] {top.title}"
 
 
-def _build_fleet_dataframe(
+def _evaluate_all(
     assets: List[Dict[str, Any]], inspections_by_asset: Dict[int, List[Dict[str, Any]]]
+) -> Dict[int, tuple[physics.CorrosionResult, physics.RemainingLifeResult, Optional[tuple[float, float, str, str]]]]:
+    evals = {}
+    for asset in assets:
+        aid = int(asset["id"])
+        evals[aid] = physics.evaluate_asset(asset, inspections_by_asset.get(aid, []))
+    return evals
+
+
+def _build_fleet_dataframe(
+    assets: List[Dict[str, Any]],
+    evaluations: Dict[int, tuple[physics.CorrosionResult, physics.RemainingLifeResult, Optional[tuple[float, float, str, str]]]],
 ) -> tuple[pd.DataFrame, List[Dict[str, Any]]]:
     rows: List[Dict[str, Any]] = []
     all_alerts: List[Dict[str, Any]] = []
 
     for asset in assets:
         aid = int(asset["id"])
-        insps = inspections_by_asset.get(aid, [])
-        corr, rl, meas = physics.evaluate_asset(asset, insps)
+        corr, rl, meas = evaluations[aid]
 
         rows.append(
             {
@@ -126,6 +131,7 @@ def _render_sidebar(assets: List[Dict[str, Any]]) -> tuple[str, List[Dict[str, A
         "Navigate",
         [
             "Fleet Overview",
+            "3D Facility View",
             "Asset Twin & Simulator",
             "Manage Assets",
             "Knowledge Wiki",
@@ -160,14 +166,15 @@ def _render_sidebar(assets: List[Dict[str, Any]]) -> tuple[str, List[Dict[str, A
 
 
 def _render_fleet_overview(
-    assets: List[Dict[str, Any]], inspections_by_asset: Dict[int, List[Dict[str, Any]]]
+    assets: List[Dict[str, Any]],
+    evaluations: Dict[int, tuple[physics.CorrosionResult, physics.RemainingLifeResult, Optional[tuple[float, float, str, str]]]],
 ) -> None:
     st.header("Fleet Integrity & Corrosion Overview")
     if not assets:
         st.warning("No assets match the current sidebar filters (or database is empty).")
         return
 
-    df, all_alerts = _build_fleet_dataframe(assets, inspections_by_asset)
+    df, all_alerts = _build_fleet_dataframe(assets, evaluations)
 
     critical_count = int(df["Status"].isin(["Critical", "Retire / Below t_min"]).sum())
     watch_count = int((df["Status"] == "Watch").sum())
@@ -272,6 +279,128 @@ def _render_fleet_overview(
             by="Severity", key=lambda s: s.map({"CRITICAL": 0, "WARNING": 1, "INFO": 2})
         )
         st.dataframe(alert_df, use_container_width=True, hide_index=True)
+
+
+def _render_3d_facility_view(
+    filtered_assets: List[Dict[str, Any]],
+    all_assets: List[Dict[str, Any]],
+    evaluations: Dict[int, tuple[physics.CorrosionResult, physics.RemainingLifeResult, Optional[tuple[float, float, str, str]]]],
+    connections: List[Dict[str, Any]],
+) -> None:
+    st.header("3D Facility Digital Twin View")
+    st.caption(
+        "Parametric Plotly 3D pad generated live from SQLite/LibSQL geometry & coordinates. "
+        "Orbit, zoom, and hover any vessel or flowline for live corrosion telemetry."
+    )
+
+    if not filtered_assets:
+        st.warning("No assets match the current sidebar filters.")
+        return
+
+    c1, c2, c3, c4 = st.columns([1.3, 1.3, 0.8, 0.8])
+    color_by = c1.selectbox(
+        "Color Vessels By",
+        ["Risk Status", "Corrosion Rate (mpy)", "Material Alerts"],
+    )
+    focus_options: Dict[str, Optional[Dict[str, Any]]] = {"(Show All Equally)": None}
+    for a in filtered_assets:
+        focus_options[f"{a['tag']} — {a['name']}"] = a
+    sel_focus_label = c2.selectbox("Highlight / Inspect Asset", list(focus_options.keys()))
+    sel_asset = focus_options[sel_focus_label]
+    show_piping = c3.checkbox("Show Piping", value=True)
+    show_labels = c4.checkbox("Show Tag Labels", value=True)
+
+    scene_col, info_col = st.columns([2.4, 1.0])
+
+    with scene_col:
+        fig = scene_3d.build_facility_scene(
+            assets=filtered_assets,
+            evaluations=evaluations,
+            connections=connections,
+            color_by=color_by,
+            show_piping=show_piping,
+            show_labels=show_labels,
+            highlight_asset_id=int(sel_asset["id"]) if sel_asset is not None else None,
+        )
+        st.plotly_chart(fig, use_container_width=True)
+
+        if color_by == "Risk Status":
+            st.caption("Legend: Teal = Healthy (>5 yr) • Amber = Watch (2–5 yr) • Red = Critical (<2 yr) • Dark Red = Retire / Below t_min")
+        elif color_by == "Material Alerts":
+            st.caption("Legend: Magenta = Critical Alert (e.g., Cl⁻-SCC / FRP temp / high CR) • Amber = Warning • Blue = No Crit/Warn Alert")
+        else:
+            st.caption("Legend: Teal = Low Governing CR • Amber = Moderate • Red = Highest CR in current filter")
+
+    with info_col:
+        if sel_asset is not None:
+            aid = int(sel_asset["id"])
+            corr, rl, meas = evaluations[aid]
+            st.subheader(f"{sel_asset['tag']}")
+            st.caption(f"{sel_asset['name']} • {sel_asset['equipment_type']}")
+            st.metric("Status", rl.status)
+            st.metric("Modeled CR", f"{corr.modeled_cr_mpy:.2f} mpy")
+            if meas is not None:
+                st.metric("Measured CR", f"{meas[0]:.2f} mpy")
+            st.metric("Remaining Life", _format_rl(rl.remaining_life_yr))
+            st.write(f"**Material:** {sel_asset['material']} ({sel_asset['coating_status']} coat)")
+            st.write(
+                f"**3D Layout:** `({sel_asset.get('x_ft', 0):.0f}, {sel_asset.get('y_ft', 0):.0f}, {sel_asset.get('z_ft', 0):.0f}) ft` "
+                f"| Ø `{sel_asset.get('diameter_ft', 6):.1f}` × `{sel_asset.get('length_ft', 16):.1f}` ft "
+                f"({sel_asset.get('orientation', 'horizontal')})"
+            )
+            if corr.alerts:
+                st.markdown("**Alerts**")
+                for a in sorted(corr.alerts, key=lambda x: ALERT_ORDER.get(x.severity, 9)):
+                    if a.severity == "critical":
+                        st.error(f"**{a.title}**: {a.detail}")
+                    elif a.severity == "warning":
+                        st.warning(f"**{a.title}**: {a.detail}")
+                    else:
+                        st.info(f"**{a.title}**: {a.detail}")
+            else:
+                st.success("No material/chemistry alerts.")
+        else:
+            st.subheader("Quick Pad Summary")
+            st.write(f"**Assets visible:** {len(filtered_assets)}")
+            st.write(f"**Piping links:** {len(connections)}")
+            st.markdown(
+                "- Pick any equipment in **Highlight / Inspect Asset** to spotlight it on the pad.\n"
+                "- Add or reposition equipment in **Manage Assets → 3D Layout & Geometry**.\n"
+                "- Open **Asset Twin & Simulator** for a translucent fluid-level cutaway."
+            )
+
+    st.divider()
+    with st.expander("Manage Piping Connections (3D Flowlines)", expanded=False):
+        p_left, p_right = st.columns([1.4, 1])
+        with p_left:
+            if connections:
+                cdf = pd.DataFrame(connections)[["id", "from_tag", "to_tag", "fluid_type", "notes"]]
+                st.dataframe(cdf, use_container_width=True, hide_index=True)
+                del_opts = {f"#{c['id']}: {c['from_tag']} → {c['to_tag']} ({c['fluid_type']})": int(c["id"]) for c in connections}
+                sel_del = st.selectbox("Select Connection to Delete", list(del_opts.keys()))
+                if st.button("Delete Selected Connection"):
+                    db_config.delete_connection(del_opts[sel_del])
+                    st.warning("Connection deleted.")
+                    st.rerun()
+            else:
+                st.info("No piping connections defined yet.")
+
+        with p_right:
+            with st.form("add_conn_form"):
+                st.markdown("**Add Piping Connection**")
+                tag_map = {f"{a['tag']} ({a['site']})": int(a["id"]) for a in all_assets}
+                labels = list(tag_map.keys())
+                src_lbl = st.selectbox("From Asset", labels, index=0)
+                dst_lbl = st.selectbox("To Asset", labels, index=min(1, len(labels) - 1))
+                fluid = st.selectbox("Fluid Stream", db_config.FLUID_STREAM_TYPES)
+                notes = st.text_input("Notes", value="")
+                if st.form_submit_button("Add Connection", type="primary", use_container_width=True):
+                    if tag_map[src_lbl] == tag_map[dst_lbl]:
+                        st.error("Source and destination assets must be different.")
+                    else:
+                        db_config.create_connection(tag_map[src_lbl], tag_map[dst_lbl], fluid, notes.strip())
+                        st.success("Piping connection added.")
+                        st.rerun()
 
 
 def _render_asset_simulator(
@@ -385,6 +514,11 @@ def _render_asset_simulator(
         ratio_txt = f"{wi_corr.co2_h2s_ratio:.0f}:1" if wi_corr.co2_h2s_ratio is not None else "∞ (sweet)"
         p3.metric("CO₂ / H₂S Ratio", ratio_txt)
         p4.metric("Rem. Allowance", f"{wi_rl.corrosion_allowance_in:.3f} in.")
+
+        st.markdown("#### 3D Vessel Cutaway (Live Fluid Levels & Primary Corrosion Zone)")
+        cut_fig, zone_note = scene_3d.build_vessel_cutaway(asset, wi_wc, wi_corr, wi_rl)
+        st.plotly_chart(cut_fig, use_container_width=True)
+        st.caption(zone_note)
 
         st.markdown("#### Material & Chemistry Screening Alerts")
         if not wi_corr.alerts:
@@ -566,6 +700,23 @@ def _asset_form_fields(defaults: Dict[str, Any], key_prefix: str) -> Dict[str, A
     min_thk_in = c19.number_input("Min t_min (in.)", min_value=0.01, max_value=5.0, value=float(defaults.get("min_thk_in", 0.250)), step=0.005, format="%.3f", key=f"{key_prefix}_tmin")
     inhibitor_efficiency_pct = c20.number_input("Inhibitor Eff (%)", min_value=0.0, max_value=95.0, value=float(defaults.get("inhibitor_efficiency_pct", 50.0)), step=5.0, key=f"{key_prefix}_inh")
 
+    geom_default = db_config.DEFAULT_GEOMETRY_3D.get(equipment_type, {"diameter_ft": 6.0, "length_ft": 16.0, "orientation": "horizontal"})
+    orient_opts = db_config.ORIENTATION_OPTIONS
+    def_orient = str(defaults.get("orientation", geom_default["orientation"])).lower()
+    orient_idx = orient_opts.index(def_orient) if def_orient in orient_opts else 0
+
+    st.markdown("**3D Layout & Geometry (Pad Placement)**")
+    g1, g2, g3, g4 = st.columns(4)
+    x_ft = g1.number_input("X East–West (ft)", min_value=-500.0, max_value=1000.0, value=float(defaults.get("x_ft", 40.0)), step=2.0, key=f"{key_prefix}_xft")
+    y_ft = g2.number_input("Y North–South (ft)", min_value=-500.0, max_value=1000.0, value=float(defaults.get("y_ft", 50.0)), step=2.0, key=f"{key_prefix}_yft")
+    z_ft = g3.number_input("Z Elevation (ft)", min_value=0.0, max_value=200.0, value=float(defaults.get("z_ft", 0.0)), step=1.0, key=f"{key_prefix}_zft")
+    rotation_deg = g4.number_input("Rotation (deg)", min_value=0.0, max_value=360.0, value=float(defaults.get("rotation_deg", 0.0)), step=15.0, key=f"{key_prefix}_rot")
+
+    g5, g6, g7 = st.columns(3)
+    diameter_ft = g5.number_input("Diameter (ft)", min_value=1.0, max_value=80.0, value=float(defaults.get("diameter_ft", geom_default["diameter_ft"])), step=0.5, key=f"{key_prefix}_diam")
+    length_ft = g6.number_input("Length / Height (ft)", min_value=2.0, max_value=100.0, value=float(defaults.get("length_ft", geom_default["length_ft"])), step=1.0, key=f"{key_prefix}_len")
+    orientation = g7.selectbox("Orientation", orient_opts, index=orient_idx, key=f"{key_prefix}_orient")
+
     last_inspection_date = st.text_input("Last Inspection Date (YYYY-MM-DD)", value=str(defaults.get("last_inspection_date", date.today().isoformat())), key=f"{key_prefix}_lastdate").strip()
     notes = st.text_area("Engineering Notes", value=str(defaults.get("notes", "")), key=f"{key_prefix}_notes")
 
@@ -592,6 +743,13 @@ def _asset_form_fields(defaults: Dict[str, Any], key_prefix: str) -> Dict[str, A
         "inhibitor_efficiency_pct": float(inhibitor_efficiency_pct),
         "last_inspection_date": last_inspection_date,
         "notes": notes,
+        "x_ft": float(x_ft),
+        "y_ft": float(y_ft),
+        "z_ft": float(z_ft),
+        "rotation_deg": float(rotation_deg),
+        "diameter_ft": float(diameter_ft),
+        "length_ft": float(length_ft),
+        "orientation": orientation,
     }
 
 
@@ -608,7 +766,7 @@ def _render_manage_assets(all_assets: List[Dict[str, Any]]) -> None:
                 else:
                     try:
                         db_config.create_asset(payload)
-                        st.success(f"Created asset `{payload['tag']}`.")
+                        st.success(f"Created asset `{payload['tag']}` — now visible on the **3D Facility View**.")
                         st.rerun()
                     except Exception as exc:
                         st.error(f"Could not create asset (duplicate tag?): {exc}")
@@ -624,7 +782,7 @@ def _render_manage_assets(all_assets: List[Dict[str, Any]]) -> None:
 
         with st.form(f"edit_asset_form_{aid}"):
             updated = _asset_form_fields(asset, f"edit_{aid}")
-            b1, b2 = st.columns([1, 4])
+            b1, _ = st.columns([1, 4])
             if b1.form_submit_button("Save Changes", type="primary"):
                 if not updated["tag"] or not updated["name"] or not updated["site"]:
                     st.error("Tag, Asset Name, and Site are required.")
@@ -637,7 +795,7 @@ def _render_manage_assets(all_assets: List[Dict[str, Any]]) -> None:
                         st.error(f"Update failed: {exc}")
 
         st.divider()
-        confirm_del = st.checkbox(f"Confirm permanent deletion of `{asset['tag']}` and its inspections")
+        confirm_del = st.checkbox(f"Confirm permanent deletion of `{asset['tag']}` and its inspections/piping")
         if st.button("Delete Asset", disabled=not confirm_del):
             db_config.delete_asset(aid)
             st.warning(f"Deleted `{asset['tag']}`.")
@@ -672,7 +830,7 @@ def _render_wiki() -> None:
             st.rerun()
 
 
-def _render_db_and_equations(all_assets: List[Dict[str, Any]]) -> None:
+def _render_db_and_equations(all_assets: List[Dict[str, Any]], connections: List[Dict[str, Any]]) -> None:
     st.header("Database Configuration & Equations Reference")
 
     cfg = db_config.get_db_config_info()
@@ -702,12 +860,14 @@ def _render_db_and_equations(all_assets: List[Dict[str, Any]]) -> None:
     st.latex(r"\text{RL} = \frac{\max(0,\ t_{\text{current}} - t_{\text{min}})}{\text{CR}_{\text{governing}} / 1000}")
 
     st.subheader("Raw Database Tables")
-    t1, t2 = st.tabs([f"assets ({len(all_assets)})", "inspections"])
+    t1, t2, t3 = st.tabs([f"assets ({len(all_assets)})", "inspections", f"connections ({len(connections)})"])
     with t1:
         st.dataframe(pd.DataFrame(all_assets), use_container_width=True, hide_index=True)
     with t2:
         insps = db_config.list_inspections()
         st.dataframe(pd.DataFrame(insps), use_container_width=True, hide_index=True)
+    with t3:
+        st.dataframe(pd.DataFrame(connections), use_container_width=True, hide_index=True)
 
 
 def main() -> None:
@@ -721,6 +881,7 @@ def main() -> None:
         _bootstrap_db()
         all_assets = db_config.list_assets()
         all_insps = db_config.list_inspections()
+        connections = db_config.list_connections()
     except Exception as exc:
         st.error(f"Database initialization error: {exc}")
         st.stop()
@@ -730,10 +891,13 @@ def main() -> None:
         aid = int(row["asset_id"])
         inspections_by_asset.setdefault(aid, []).append(row)
 
+    evaluations = _evaluate_all(all_assets, inspections_by_asset)
     page, filtered_assets = _render_sidebar(all_assets)
 
     if page == "Fleet Overview":
-        _render_fleet_overview(filtered_assets, inspections_by_asset)
+        _render_fleet_overview(filtered_assets, evaluations)
+    elif page == "3D Facility View":
+        _render_3d_facility_view(filtered_assets, all_assets, evaluations, connections)
     elif page == "Asset Twin & Simulator":
         _render_asset_simulator(filtered_assets, inspections_by_asset)
     elif page == "Manage Assets":
@@ -741,7 +905,7 @@ def main() -> None:
     elif page == "Knowledge Wiki":
         _render_wiki()
     else:
-        _render_db_and_equations(all_assets)
+        _render_db_and_equations(all_assets, connections)
 
 
 if __name__ == "__main__":

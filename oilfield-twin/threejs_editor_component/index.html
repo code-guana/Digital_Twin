@@ -36,8 +36,21 @@
     .btn.save:hover:not(:disabled) { background: #1d4ed8; }
     .btn.save.dirty { background: #059669; }
     .btn.save.dirty:hover:not(:disabled) { background: #047857; }
+    .btn.add { background: #0f766e; color: #fff; font-weight: 600; }
+    .btn.add:hover:not(:disabled) { background: #115e59; }
     .btn.danger { color: #b91c1c; }
     .btn.danger.active { background: #b91c1c; color: #fff; }
+
+    #addModal {
+      position: absolute; top: 54px; left: 10px; z-index: 35;
+      display: none; flex-direction: column; gap: 7px; width: 280px;
+      background: rgba(255, 255, 255, 0.96); backdrop-filter: blur(8px);
+      border: 1px solid #cbd5e1; border-radius: 10px; padding: 12px 14px;
+      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.18); font-size: 12px; color: #0f172a;
+    }
+    #addModal .mrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    #addModal .mtitle { font-weight: 700; font-size: 13px; margin-bottom: 2px; }
+    #addModal input.ctrl, #addModal select.ctrl { flex: 1; max-width: 165px; }
 
     select.ctrl, input.ctrl {
       border: 1px solid #cbd5e1; background: #fff; color: #0f172a;
@@ -126,11 +139,30 @@
         </select>
       </div>
       <div class="group">
+        <button class="btn add" id="openAddBtn" title="Add a new vessel directly onto the 3D pad">+ Add Vessel</button>
+        <button class="btn danger" data-mode="delete_asset" title="Click any vessel to remove it (and its attached pipes)">Delete Vessel</button>
+      </div>
+      <div class="group">
         <button class="btn finish" id="finishPipeBtn" style="display:none;">Finish Pipe</button>
         <button class="btn" id="cancelPipeBtn" style="display:none;">Cancel</button>
         <button class="btn" id="undoBtn" disabled>Undo</button>
         <button class="btn" id="resetCamBtn">Reset Cam</button>
         <button class="btn save" id="saveBtn" disabled>Save to DB</button>
+      </div>
+    </div>
+
+    <div id="addModal">
+      <div class="mrow"><span class="mtitle">Add Vessel to Pad</span><button class="btn" id="closeAddBtn" style="padding:2px 6px;">✕</button></div>
+      <div class="mrow"><label class="ctrl-lbl" style="padding:0;" for="addType">Type</label><select class="ctrl" id="addType"></select></div>
+      <div class="mrow"><label class="ctrl-lbl" style="padding:0;" for="addTag">Tag</label><input class="ctrl" id="addTag" type="text" placeholder="TK-101" /></div>
+      <div class="mrow"><label class="ctrl-lbl" style="padding:0;" for="addName">Name</label><input class="ctrl" id="addName" type="text" placeholder="Optional label" /></div>
+      <div class="mrow"><label class="ctrl-lbl" style="padding:0;" for="addSite">Site</label><input class="ctrl" id="addSite" type="text" value="Battery 1" /></div>
+      <div class="mrow"><label class="ctrl-lbl" style="padding:0;" for="addMat">Material</label><select class="ctrl" id="addMat"></select></div>
+      <div class="mrow"><label class="ctrl-lbl" style="padding:0;" for="addDiam">Diameter (ft)</label><input class="ctrl" id="addDiam" type="number" step="0.5" min="1" max="80" /></div>
+      <div class="mrow"><label class="ctrl-lbl" style="padding:0;" for="addLen">Length/Ht (ft)</label><input class="ctrl" id="addLen" type="number" step="1" min="2" max="100" /></div>
+      <div class="mrow" style="margin-top:4px;">
+        <button class="btn" id="cancelAddBtn" style="border:1px solid #cbd5e1;flex:1;">Cancel</button>
+        <button class="btn add" id="startPlaceBtn" style="flex:1.4;">Place on Pad</button>
       </div>
     </div>
 
@@ -145,6 +177,9 @@
         <button class="btn" id="rotMinusBtn" style="border:1px solid #cbd5e1;flex:1;">-15°</button>
         <button class="btn" id="rotPlusBtn" style="border:1px solid #cbd5e1;flex:1;">+15°</button>
         <button class="btn" id="rot90Btn" style="border:1px solid #cbd5e1;flex:1;">+90°</button>
+      </div>
+      <div class="row">
+        <button class="btn danger" id="inspDeleteBtn" style="border:1px solid #fca5a5;flex:1;">Delete Selected Vessel</button>
       </div>
     </div>
 
@@ -198,6 +233,15 @@
     const inspType = document.getElementById('inspType');
     const inspXY = document.getElementById('inspXY');
     const inspRot = document.getElementById('inspRot');
+    const openAddBtn = document.getElementById('openAddBtn');
+    const addModal = document.getElementById('addModal');
+    const addType = document.getElementById('addType');
+    const addTag = document.getElementById('addTag');
+    const addName = document.getElementById('addName');
+    const addSite = document.getElementById('addSite');
+    const addMat = document.getElementById('addMat');
+    const addDiam = document.getElementById('addDiam');
+    const addLen = document.getElementById('addLen');
 
     // ---- Three.js core ---------------------------------------------------
     const scene = new THREE.Scene();
@@ -237,13 +281,21 @@
     let lastStateHash = null;
     let currentData = null;
     let currentMode = 'view';
-    let assetsMap = new Map(); // id -> { data, group, ring, labelEl, boxSize, centerOffset, baseX, baseZ, baseRot, curX, curZ, curRot }
+    let assetsMap = new Map(); // id (int or "new_asset_N") -> entry
+    let parsedModelsCache = {}; // sig -> THREE.Group template
     let pickableAssetMeshes = [];
     let pipesList = []; // { key, dbId|null, fromId|null, toId|null, fluidType, notes, waypointsFt, mesh, isNew }
     let deletedDbPipeIds = new Set();
+    let deletedDbAssetIds = new Set();
+    let newAssetRecords = new Map(); // tempId -> DB payload dict
     let dirtyAssetIds = new Set();
     let undoStack = [];
     let tempPipeCounter = 1;
+    let tempAssetCounter = 1;
+
+    let pendingPlacement = null; // spec dict while placing ghost vessel
+    let ghostGroup = null;
+    let hoveredDeleteAssetId = null;
 
     let selectedId = null;
     let dragState = null; // { type: 'move'|'rotate', asset, offsetX, offsetZ, startX, startZ, startRot, startAngle }
@@ -274,8 +326,8 @@
     }
 
     function updateDirtyUI() {
-      const newCount = pipesList.filter(p => p.isNew).length;
-      const total = dirtyAssetIds.size + newCount + deletedDbPipeIds.size;
+      const newPipesCount = pipesList.filter(p => p.isNew).length;
+      const total = dirtyAssetIds.size + newAssetRecords.size + deletedDbAssetIds.size + newPipesCount + deletedDbPipeIds.size;
       saveBtn.disabled = total === 0;
       saveBtn.classList.toggle('dirty', total > 0);
       saveBtn.textContent = total > 0 ? `Save to DB (${total})` : 'Save to DB';
@@ -286,6 +338,10 @@
       const hints = {
         view: 'View mode • Drag to orbit, scroll to zoom, hover any vessel for live telemetry.',
         move: 'Move / Rotate mode • Left-drag a vessel on the X–Y plane (elevation locked), or drag the cyan ring to rotate. Right-drag to orbit.',
+        place_vessel: pendingPlacement
+          ? `Add Vessel • Move cursor on pad and left-click to place ${pendingPlacement.tag} (${pendingPlacement.equipment_type}). Esc to cancel.`
+          : 'Add Vessel • Click + Add Vessel to configure equipment.',
+        delete_asset: 'Delete Vessel • Hover any vessel to highlight it red, then left-click to remove it and its attached pipes.',
         connect: connectSourceId === null
           ? 'Connect A → B • Left-click Point A (source vessel).'
           : `Connect A → B • Source: ${assetsMap.get(connectSourceId)?.data.tag || '?'} — click ground for optional bends, or click Point B (destination vessel).`,
@@ -295,24 +351,47 @@
         delete_pipe: 'Delete Pipe • Hover a pipeline to highlight it red, then left-click to delete.',
       };
       statusHint.textContent = hints[currentMode] || '';
-      const activeDraft = (currentMode === 'draw' && draftPointsFt.length >= 2) || (currentMode === 'connect' && connectSourceId !== null);
+      const activeDraft = (currentMode === 'draw' && draftPointsFt.length >= 2) || (currentMode === 'connect' && connectSourceId !== null) || (currentMode === 'place_vessel' && pendingPlacement !== null);
       finishPipeBtn.style.display = (currentMode === 'draw' && draftPointsFt.length >= 2) ? 'inline-block' : 'none';
       cancelPipeBtn.style.display = activeDraft ? 'inline-block' : 'none';
+    }
+
+    function clearGhost() {
+      if (ghostGroup) {
+        scene.remove(ghostGroup);
+        ghostGroup = null;
+      }
+      pendingPlacement = null;
     }
 
     function clearDraft() {
       connectSourceId = null;
       draftPointsFt = [];
       hoverCursorPt = null;
+      clearGhost();
       rebuildPreview();
       refreshLabelClasses();
       updateStatusHint();
+    }
+
+    function refreshRingColors() {
+      assetsMap.forEach((entry, id) => {
+        if (!entry.ring) return;
+        if (currentMode === 'delete_asset' && hoveredDeleteAssetId === id) {
+          entry.ring.material.color.set('#ef4444');
+          entry.ring.material.opacity = 1.0;
+        } else {
+          entry.ring.material.color.set(entry.data.ring_color);
+          entry.ring.material.opacity = (id === selectedId) ? 0.95 : 0.78;
+        }
+      });
     }
 
     function setMode(mode) {
       currentMode = mode;
       clearDraft();
       dragState = null;
+      hoveredDeleteAssetId = null;
       controls.enabled = true;
       tooltip.style.display = 'none';
       document.querySelectorAll('#toolbar .btn[data-mode]').forEach(b => {
@@ -325,6 +404,7 @@
         attachGizmo(selectedId);
         updateInspector();
       }
+      refreshRingColors();
       refreshPipeColors();
       updateStatusHint();
     }
@@ -393,6 +473,7 @@
     }
 
     function markAssetDirty(entry) {
+      if (entry.isNew) return;
       const moved = Math.abs(entry.curX - entry.baseX) > 0.005 || Math.abs(entry.curZ - entry.baseZ) > 0.005;
       const rotated = Math.abs((((entry.curRot - entry.baseRot) % 360) + 540) % 360 - 180) > 0.1;
       if (moved || rotated) dirtyAssetIds.add(entry.data.id);
@@ -414,10 +495,146 @@
       if (entry.labelPos) {
         entry.labelPos.set(entry.curX + rox, entry.boxMaxY + 0.75, entry.curZ + roz);
       }
+      if (entry.isNew && newAssetRecords.has(entry.data.id)) {
+        const rec = newAssetRecords.get(entry.data.id);
+        rec.x_ft = round2(entry.curX / FT);
+        rec.y_ft = round2(entry.curZ / FT);
+        rec.rotation_deg = Math.round(entry.curRot * 10) / 10;
+      }
       syncGizmoPos(entry);
       rebuildConnectedPipes(entry.data.id);
       markAssetDirty(entry);
       if (selectedId === entry.data.id) updateInspector();
+    }
+
+    function spawnAssetEntry(a, isNew = false, scaleOverride = null) {
+      const template = parsedModelsCache[a.sig];
+      if (!template) return null;
+      const clone = template.clone(true);
+      if (scaleOverride) {
+        clone.scale.set(scaleOverride.sx, scaleOverride.sy, scaleOverride.sz);
+      }
+      clone.position.set(a.x, a.y, a.z);
+      clone.rotation.y = THREE.MathUtils.degToRad(a.rot_deg || 0);
+
+      const dim = !isNew && currentData.dimUnselected && !a.selected;
+      const tintColor = new THREE.Color(a.ring_color);
+
+      clone.traverse(node => {
+        if (node.isMesh) {
+          node.userData.assetId = a.id;
+          pickableAssetMeshes.push(node);
+          if (node.material) {
+            node.material = node.material.clone();
+            if (!isNew && currentData.tintMode) node.material.color.lerp(tintColor, 0.72);
+            if (dim) {
+              node.material.transparent = true;
+              node.material.opacity = 0.36;
+            }
+          }
+        }
+      });
+      worldGroup.add(clone);
+
+      const abox = new THREE.Box3().setFromObject(clone);
+      const boxSize = abox.getSize(new THREE.Vector3());
+      const center = abox.getCenter(new THREE.Vector3());
+      const centerOffset = new THREE.Vector3(center.x - a.x, 0, center.z - a.z);
+
+      const ringR = Math.max(boxSize.x, boxSize.z) * 0.56 + 0.35;
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(ringR * (a.selected ? 0.88 : 0.92), ringR, 48),
+        new THREE.MeshBasicMaterial({
+          color: a.ring_color,
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: a.selected ? 0.95 : (dim ? 0.32 : 0.78),
+        })
+      );
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.set(center.x, a.y + 0.02, center.z);
+      worldGroup.add(ring);
+
+      let labelEl = null;
+      const labelPos = new THREE.Vector3(center.x, abox.max.y + 0.75, center.z);
+      if (currentData.showLabels) {
+        labelEl = document.createElement('div');
+        labelEl.className = 'tag-label' + (a.selected ? ' selected' : '');
+        labelEl.style.borderBottom = `3px solid ${a.ring_color}`;
+        labelEl.textContent = isNew ? `${a.tag} *` : a.tag;
+        labelsDiv.appendChild(labelEl);
+      }
+
+      const entry = {
+        data: a,
+        isNew,
+        scaleOverride,
+        group: clone,
+        ring,
+        labelEl,
+        labelPos,
+        boxSize,
+        boxMaxY: abox.max.y,
+        centerOffset,
+        baseX: a.x,
+        baseZ: a.z,
+        baseRot: a.rot_deg || 0,
+        curX: a.x,
+        curZ: a.z,
+        curRot: a.rot_deg || 0,
+      };
+      assetsMap.set(a.id, entry);
+      return entry;
+    }
+
+    function removeAssetFromScene(assetId, recordUndo = true) {
+      const entry = assetsMap.get(assetId);
+      if (!entry) return;
+      const removedPipes = [];
+      pipesList = pipesList.filter(p => {
+        if (p.fromId === assetId || p.toId === assetId) {
+          if (p.mesh) {
+            pipeGroup.remove(p.mesh);
+            p.mesh.geometry.dispose();
+            p.mesh.material.dispose();
+          }
+          if (!p.isNew && p.dbId !== null) deletedDbPipeIds.add(p.dbId);
+          removedPipes.push({ ...p, mesh: null });
+          return false;
+        }
+        return true;
+      });
+      worldGroup.remove(entry.group);
+      worldGroup.remove(entry.ring);
+      if (entry.labelEl) entry.labelEl.remove();
+      pickableAssetMeshes = pickableAssetMeshes.filter(m => m.userData.assetId !== assetId);
+      assetsMap.delete(assetId);
+
+      let savedNewRec = null;
+      if (entry.isNew) {
+        savedNewRec = newAssetRecords.get(assetId) || null;
+        newAssetRecords.delete(assetId);
+      } else {
+        deletedDbAssetIds.add(assetId);
+        dirtyAssetIds.delete(assetId);
+      }
+      if (selectedId === assetId) {
+        selectedId = null;
+        clearGizmo();
+        updateInspector();
+      }
+      if (recordUndo) {
+        undoStack.push({
+          type: 'del_asset',
+          entryData: { ...entry.data, x: entry.curX, z: entry.curZ, rot_deg: entry.curRot },
+          isNew: entry.isNew,
+          scaleOverride: entry.scaleOverride,
+          newRec: savedNewRec,
+          removedPipes,
+        });
+      }
+      hoveredDeleteAssetId = null;
+      updateDirtyUI();
     }
 
     // ---- Pipeline geometry builders --------------------------------------
@@ -719,6 +936,67 @@
         }
         rebuildPreview();
         updateStatusHint();
+      } else if (currentMode === 'place_vessel' && pendingPlacement) {
+        const pt = intersectPlane(ev, groundPlane);
+        if (pt) {
+          const xFt = snapFt(pt.x / FT);
+          const yFt = snapFt(pt.z / FT);
+          const tempId = `new_asset_${tempAssetCounter++}`;
+          const spec = pendingPlacement;
+          const newRec = {
+            temp_id: tempId,
+            tag: spec.tag,
+            name: spec.name || `${spec.equipment_type} ${spec.tag}`,
+            site: spec.site || (currentData.defaultSite || 'Battery 1'),
+            equipment_type: spec.equipment_type,
+            material: spec.material,
+            diameter_ft: spec.diameter_ft,
+            length_ft: spec.length_ft,
+            orientation: spec.orientation,
+            x_ft: xFt,
+            y_ft: yFt,
+            z_ft: 0.0,
+            rotation_deg: 0.0,
+          };
+          newAssetRecords.set(tempId, newRec);
+          const assetObj = {
+            id: tempId,
+            sig: spec.sig,
+            tag: newRec.tag,
+            name: newRec.name,
+            site: newRec.site,
+            type: newRec.equipment_type,
+            material: newRec.material,
+            x: xFt * FT,
+            y: 0.0,
+            z: yFt * FT,
+            x_ft: xFt,
+            y_ft: yFt,
+            z_ft: 0.0,
+            rot_deg: 0.0,
+            status: 'New (unsaved)',
+            ring_color: '#0f766e',
+            cr_modeled: 'Calculated on save',
+            cr_measured: 'N/A',
+            rl: 'Calculated on save',
+            ptwc: 'Default operating envelope',
+            alerts: 'None yet',
+            selected: true,
+          };
+          const sx = spec.diameter_ft / spec.default_diameter_ft;
+          const sy = spec.orientation === 'vertical' ? (spec.length_ft / spec.default_length_ft) : sx;
+          const sz = spec.orientation === 'horizontal' ? (spec.length_ft / spec.default_length_ft) : sx;
+          spawnAssetEntry(assetObj, true, { sx, sy, sz });
+          undoStack.push({ type: 'add_asset', id: tempId });
+          selectedId = tempId;
+          setMode('move');
+          updateDirtyUI();
+        }
+      } else if (currentMode === 'delete_asset') {
+        const aid = hitAsset(ev);
+        if (aid !== null && assetsMap.has(aid)) {
+          removeAssetFromScene(aid, true);
+        }
       } else if (currentMode === 'delete_pipe') {
         const p = hitPipe(ev);
         if (p) {
@@ -780,6 +1058,18 @@
         if (pt) {
           hoverCursorPt = new THREE.Vector3(snapFt(pt.x / FT) * FT, pt.y, snapFt(pt.z / FT) * FT);
           rebuildPreview();
+        }
+      } else if (currentMode === 'place_vessel' && ghostGroup) {
+        const pt = intersectPlane(ev, groundPlane);
+        if (pt) {
+          ghostGroup.position.set(snapFt(pt.x / FT) * FT, 0, snapFt(pt.z / FT) * FT);
+        }
+      } else if (currentMode === 'delete_asset') {
+        const aid = hitAsset(ev);
+        if (aid !== hoveredDeleteAssetId) {
+          hoveredDeleteAssetId = aid;
+          refreshRingColors();
+          canvas.style.cursor = aid !== null ? 'pointer' : 'crosshair';
         }
       } else if (currentMode === 'delete_pipe') {
         const p = hitPipe(ev);
@@ -860,12 +1150,99 @@
       }
     });
 
+    // ---- Add Vessel Modal wiring -----------------------------------------
+    function suggestNextTag(prefix) {
+      let n = 101;
+      const used = new Set();
+      assetsMap.forEach(e => used.add(String(e.data.tag).toUpperCase()));
+      while (used.has(`${prefix}-${n}`)) n++;
+      return `${prefix}-${n}`;
+    }
+
+    function syncAddFormToType() {
+      if (!currentData || !currentData.catalog) return;
+      const item = currentData.catalog.find(c => c.equipment_type === addType.value) || currentData.catalog[0];
+      if (!item) return;
+      addTag.value = suggestNextTag(item.prefix);
+      addDiam.value = item.default_diameter_ft;
+      addLen.value = item.default_length_ft;
+    }
+
+    openAddBtn.addEventListener('click', () => {
+      if (!currentData || !currentData.catalog) return;
+      addSite.value = currentData.defaultSite || 'Battery 1';
+      addName.value = '';
+      syncAddFormToType();
+      addModal.style.display = 'flex';
+    });
+    addType.addEventListener('change', syncAddFormToType);
+    document.getElementById('closeAddBtn').addEventListener('click', () => { addModal.style.display = 'none'; });
+    document.getElementById('cancelAddBtn').addEventListener('click', () => { addModal.style.display = 'none'; });
+    document.getElementById('startPlaceBtn').addEventListener('click', () => {
+      const item = currentData.catalog.find(c => c.equipment_type === addType.value);
+      if (!item || !parsedModelsCache[item.sig]) return;
+      const diam = Math.max(1.0, parseFloat(addDiam.value) || item.default_diameter_ft);
+      const len = Math.max(2.0, parseFloat(addLen.value) || item.default_length_ft);
+      const tag = (addTag.value || suggestNextTag(item.prefix)).trim().toUpperCase();
+      setMode('place_vessel');
+      pendingPlacement = {
+        equipment_type: item.equipment_type,
+        sig: item.sig,
+        orientation: item.orientation,
+        default_diameter_ft: item.default_diameter_ft,
+        default_length_ft: item.default_length_ft,
+        tag,
+        name: addName.value.trim(),
+        site: addSite.value.trim() || (currentData.defaultSite || 'Battery 1'),
+        material: addMat.value || 'Carbon Steel',
+        diameter_ft: diam,
+        length_ft: len,
+      };
+      ghostGroup = parsedModelsCache[item.sig].clone(true);
+      const sx = diam / item.default_diameter_ft;
+      const sy = item.orientation === 'vertical' ? (len / item.default_length_ft) : sx;
+      const sz = item.orientation === 'horizontal' ? (len / item.default_length_ft) : sx;
+      ghostGroup.scale.set(sx, sy, sz);
+      ghostGroup.traverse(n => {
+        if (n.isMesh && n.material) {
+          n.material = n.material.clone();
+          n.material.transparent = true;
+          n.material.opacity = 0.52;
+        }
+      });
+      scene.add(ghostGroup);
+      addModal.style.display = 'none';
+      updateStatusHint();
+    });
+
+    document.getElementById('inspDeleteBtn').addEventListener('click', () => {
+      if (selectedId !== null && assetsMap.has(selectedId)) {
+        removeAssetFromScene(selectedId, true);
+      }
+    });
+
+    // ---- Undo / Save -----------------------------------------------------
     undoBtn.addEventListener('click', () => {
       const act = undoStack.pop();
       if (!act) return;
       if (act.type === 'transform' && assetsMap.has(act.id)) {
         const e = assetsMap.get(act.id);
         applyAssetTransform(e, act.prevX, act.prevZ, act.prevRot);
+      } else if (act.type === 'add_asset') {
+        removeAssetFromScene(act.id, false);
+      } else if (act.type === 'del_asset') {
+        if (act.isNew && act.newRec) {
+          newAssetRecords.set(act.entryData.id, act.newRec);
+        } else {
+          deletedDbAssetIds.delete(act.entryData.id);
+        }
+        spawnAssetEntry(act.entryData, act.isNew, act.scaleOverride);
+        (act.removedPipes || []).forEach(rp => {
+          const restored = { ...rp, mesh: null };
+          pipesList.push(restored);
+          if (!restored.isNew && restored.dbId !== null) deletedDbPipeIds.delete(restored.dbId);
+          rebuildSinglePipe(restored);
+        });
       } else if (act.type === 'add_pipe') {
         const p = pipesList.find(x => x.key === act.pipeKey);
         if (p) {
@@ -885,7 +1262,7 @@
       const assetTransforms = [];
       dirtyAssetIds.forEach(id => {
         const e = assetsMap.get(id);
-        if (!e) return;
+        if (!e || e.isNew) return;
         assetTransforms.push({
           id,
           x_ft: round2(e.curX / FT),
@@ -902,6 +1279,8 @@
       }));
       const payload = {
         save_nonce: Date.now(),
+        new_assets: Array.from(newAssetRecords.values()),
+        deleted_asset_ids: Array.from(deletedDbAssetIds),
         asset_transforms: assetTransforms,
         new_connections: newConnections,
         deleted_connection_ids: Array.from(deletedDbPipeIds),
@@ -926,6 +1305,8 @@
       pickableAssetMeshes = [];
       pipesList = [];
       deletedDbPipeIds.clear();
+      deletedDbAssetIds.clear();
+      newAssetRecords.clear();
       dirtyAssetIds.clear();
       undoStack = [];
       updateDirtyUI();
@@ -936,12 +1317,15 @@
       currentData = data;
       clearWorld();
 
+      addType.innerHTML = (data.catalog || []).map(c => `<option value="${c.equipment_type}">${c.equipment_type}</option>`).join('');
+      addMat.innerHTML = (data.materials || ['Carbon Steel']).map(m => `<option value="${m}">${m}</option>`).join('');
+
       frameHeight = data.height || 650;
       setFrameHeight(frameHeight);
       resizeRenderer();
 
-      const xs = data.assets.map(a => a.x);
-      const zs = data.assets.map(a => a.z);
+      const xs = data.assets.length ? data.assets.map(a => a.x) : [0, 30];
+      const zs = data.assets.length ? data.assets.map(a => a.z) : [0, 20];
       const padX0 = Math.min(...xs) - 12, padX1 = Math.max(...xs) + 12;
       const padZ0 = Math.min(...zs) - 12, padZ1 = Math.max(...zs) + 12;
       const padW = Math.max(24, padX1 - padX0);
@@ -961,10 +1345,10 @@
       grid.position.set(padCx, -0.005, padCz);
       worldGroup.add(grid);
 
-      const parsedCache = {};
+      parsedModelsCache = {};
       await Promise.all(
         Object.entries(data.models).map(async ([sig, b64]) => {
-          parsedCache[sig] = await parseGlb(b64);
+          parsedModelsCache[sig] = await parseGlb(b64);
         })
       );
 
@@ -972,75 +1356,8 @@
       selectedId = data.highlightAssetId || null;
 
       data.assets.forEach(a => {
-        const clone = parsedCache[a.sig].clone(true);
-        clone.position.set(a.x, a.y, a.z);
-        clone.rotation.y = THREE.MathUtils.degToRad(a.rot_deg || 0);
-
-        const dim = data.dimUnselected && !a.selected;
-        const tintColor = new THREE.Color(a.ring_color);
-
-        clone.traverse(node => {
-          if (node.isMesh) {
-            node.userData.assetId = a.id;
-            pickableAssetMeshes.push(node);
-            if (node.material) {
-              node.material = node.material.clone();
-              if (data.tintMode) node.material.color.lerp(tintColor, 0.72);
-              if (dim) {
-                node.material.transparent = true;
-                node.material.opacity = 0.36;
-              }
-            }
-          }
-        });
-        worldGroup.add(clone);
-
-        const abox = new THREE.Box3().setFromObject(clone);
-        worldBox.union(abox);
-        const boxSize = abox.getSize(new THREE.Vector3());
-        const center = abox.getCenter(new THREE.Vector3());
-        const centerOffset = new THREE.Vector3(center.x - a.x, 0, center.z - a.z);
-
-        const ringR = Math.max(boxSize.x, boxSize.z) * 0.56 + 0.35;
-        const ring = new THREE.Mesh(
-          new THREE.RingGeometry(ringR * (a.selected ? 0.88 : 0.92), ringR, 48),
-          new THREE.MeshBasicMaterial({
-            color: a.ring_color,
-            side: THREE.DoubleSide,
-            transparent: true,
-            opacity: a.selected ? 0.95 : (dim ? 0.32 : 0.78),
-          })
-        );
-        ring.rotation.x = -Math.PI / 2;
-        ring.position.set(center.x, a.y + 0.02, center.z);
-        worldGroup.add(ring);
-
-        let labelEl = null;
-        const labelPos = new THREE.Vector3(center.x, abox.max.y + 0.75, center.z);
-        if (data.showLabels) {
-          labelEl = document.createElement('div');
-          labelEl.className = 'tag-label' + (a.selected ? ' selected' : '');
-          labelEl.style.borderBottom = `3px solid ${a.ring_color}`;
-          labelEl.textContent = a.tag;
-          labelsDiv.appendChild(labelEl);
-        }
-
-        assetsMap.set(a.id, {
-          data: a,
-          group: clone,
-          ring,
-          labelEl,
-          labelPos,
-          boxSize,
-          boxMaxY: abox.max.y,
-          centerOffset,
-          baseX: a.x,
-          baseZ: a.z,
-          baseRot: a.rot_deg || 0,
-          curX: a.x,
-          curZ: a.z,
-          curRot: a.rot_deg || 0,
-        });
+        const entry = spawnAssetEntry(a, false, null);
+        if (entry) worldBox.union(new THREE.Box3().setFromObject(entry.group));
       });
 
       // Load existing DB piping connections

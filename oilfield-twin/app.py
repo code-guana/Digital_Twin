@@ -308,8 +308,7 @@ def _render_3d_facility_view(
     )
 
     if not filtered_assets:
-        st.warning("No assets match the current sidebar filters.")
-        return
+        st.info("Pad is currently empty — use **+ Add Vessel** inside the 3D toolbar below to place equipment.")
 
     c1, c2, c3, c4 = st.columns([1.4, 1.3, 0.75, 0.75])
     color_by = c1.selectbox(
@@ -353,18 +352,20 @@ def _render_3d_facility_view(
                     asset_transforms=edit_result.get("asset_transforms", []),
                     new_connections=edit_result.get("new_connections", []),
                     deleted_connection_ids=edit_result.get("deleted_connection_ids", []),
+                    new_assets=edit_result.get("new_assets", []),
+                    deleted_asset_ids=edit_result.get("deleted_asset_ids", []),
                 )
                 st.session_state["last_layout_save_nonce"] = nonce
                 st.toast(
-                    f"Saved layout to DB: {summary['moved']} moved/rotated, "
-                    f"{summary['added']} pipe(s) added, {summary['deleted']} deleted."
+                    f"Saved to DB: +{summary['added_assets']} / -{summary['deleted_assets']} vessel(s), "
+                    f"{summary['moved']} moved/rotated, +{summary['added']} / -{summary['deleted']} pipe(s)."
                 )
                 st.rerun()
 
         st.caption(
-            "**3D Toolbar:** `View` (orbit/hover) • `Move / Rotate` (left-drag vessels locked to X–Y plane, "
-            "drag cyan ring or use angle controls to rotate) • `Connect A → B` (vessel-to-vessel with optional bends) • "
-            "`Draw Pipe` (multi-point freeform lines; double-click / Enter to finish) • `Delete Pipe` • `Save to DB`"
+            "**3D Toolbar:** `View` (orbit/hover) • `Move / Rotate` (X–Y plane drag, elevation locked, cyan ring rotate) • "
+            "`Connect A → B` • `Draw Pipe` • `Delete Pipe` • `+ Add Vessel` (ghost placement on pad) • "
+            "`Delete Vessel` • `Undo` • `Save to DB`"
         )
 
         if color_by in {"Realistic PBR + Status Rings", "Risk Status Tint"}:

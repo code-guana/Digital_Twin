@@ -975,16 +975,93 @@ def apply_layout_edits(
     asset_transforms: List[Dict[str, Any]],
     new_connections: List[Dict[str, Any]],
     deleted_connection_ids: List[int],
+    new_assets: Optional[List[Dict[str, Any]]] = None,
+    deleted_asset_ids: Optional[List[int]] = None,
 ) -> Dict[str, int]:
-    """Persist 3D X-Y moves, plan rotations, and drawn/deleted pipelines atomically."""
+    """Persist 3D X-Y moves, rotations, added/deleted vessels, and drawn/deleted pipes atomically."""
     now = _now_iso()
+    new_assets = new_assets or []
+    deleted_asset_ids = deleted_asset_ids or []
+    del_set = {int(aid) for aid in deleted_asset_ids}
+
+    added_assets = 0
+    deleted_assets = 0
     moved = 0
     added = 0
     deleted = 0
+    temp_id_map: Dict[str, int] = {}
+
     conn = _open_connection()
     try:
+        # 1. Delete removed vessels (and explicitly clean up linked pipes for LibSQL portability)
+        for aid in del_set:
+            conn.execute(
+                "DELETE FROM connections WHERE from_asset_id = ? OR to_asset_id = ?",
+                (aid, aid),
+            )
+            conn.execute("DELETE FROM assets WHERE id = ?", (aid,))
+            deleted_assets += 1
+
+        # 2. Insert newly added vessels placed from the 3D editor
+        cols = ASSET_COLUMNS + ["created_at", "updated_at"]
+        placeholders = ", ".join(["?"] * len(cols))
+        col_sql = ", ".join(cols)
+        for na in new_assets:
+            eq_type = str(na.get("equipment_type", "Bulk Separator"))
+            geom = DEFAULT_GEOMETRY_3D.get(eq_type, {"diameter_ft": 6.0, "length_ft": 16.0, "orientation": "horizontal"})
+            defaults: Dict[str, Any] = {
+                "tag": str(na.get("tag", "")).strip().upper(),
+                "name": str(na.get("name", "")).strip() or f"{eq_type}",
+                "site": str(na.get("site", "Battery 1")).strip() or "Battery 1",
+                "equipment_type": eq_type,
+                "service": str(na.get("service", "")).strip() or eq_type,
+                "material": str(na.get("material", "Carbon Steel")),
+                "pressure_psig": float(na.get("pressure_psig", 0.2 if eq_type in {"Storage Tank", "Gun Barrel"} else 180.0)),
+                "temp_f": float(na.get("temp_f", 120.0)),
+                "flow_bpd": float(na.get("flow_bpd", 1000.0)),
+                "gas_mmscfd": float(na.get("gas_mmscfd", 1.0)),
+                "water_cut_pct": float(na.get("water_cut_pct", 50.0)),
+                "co2_mol_pct": float(na.get("co2_mol_pct", 2.0)),
+                "h2s_ppm": float(na.get("h2s_ppm", 50.0)),
+                "chloride_ppm": float(na.get("chloride_ppm", 60000.0)),
+                "ph": float(na.get("ph", 5.5)),
+                "nominal_thk_in": float(na.get("nominal_thk_in", 0.500)),
+                "current_thk_in": float(na.get("current_thk_in", 0.480)),
+                "min_thk_in": float(na.get("min_thk_in", 0.250)),
+                "coating_status": str(na.get("coating_status", "None")),
+                "inhibitor_efficiency_pct": float(na.get("inhibitor_efficiency_pct", 50.0)),
+                "last_inspection_date": str(na.get("last_inspection_date", "")),
+                "notes": str(na.get("notes", "Added from 3D Facility Editor")),
+                "x_ft": round(float(na.get("x_ft", 0.0)), 2),
+                "y_ft": round(float(na.get("y_ft", 0.0)), 2),
+                "z_ft": round(float(na.get("z_ft", 0.0)), 2),
+                "rotation_deg": round(float(na.get("rotation_deg", 0.0)) % 360.0, 1),
+                "diameter_ft": round(float(na.get("diameter_ft", geom["diameter_ft"])), 2),
+                "length_ft": round(float(na.get("length_ft", geom["length_ft"])), 2),
+                "orientation": str(na.get("orientation", geom["orientation"])).lower(),
+            }
+            if not defaults["tag"]:
+                defaults["tag"] = f"NEW-{added_assets + 1}"
+            # Ensure tag uniqueness on rapid consecutive adds
+            base_tag = defaults["tag"]
+            suffix = 1
+            while conn.execute("SELECT 1 FROM assets WHERE tag = ?", (defaults["tag"],)).fetchone():
+                suffix += 1
+                defaults["tag"] = f"{base_tag}-{suffix}"
+
+            values = [defaults[c] for c in ASSET_COLUMNS] + [now, now]
+            conn.execute(f"INSERT INTO assets ({col_sql}) VALUES ({placeholders})", values)
+            real_id = int(conn.execute("SELECT id FROM assets WHERE tag = ?", (defaults["tag"],)).fetchone()[0])
+            temp_id = na.get("temp_id")
+            if temp_id is not None:
+                temp_id_map[str(temp_id)] = real_id
+            added_assets += 1
+
+        # 3. Apply X-Y moves & rotations (skipping deleted assets)
         for item in asset_transforms:
             aid = int(item["id"])
+            if aid in del_set:
+                continue
             x_ft = float(item["x_ft"])
             y_ft = float(item["y_ft"])
             rot_deg = float(item["rotation_deg"]) % 360.0
@@ -998,13 +1075,26 @@ def apply_layout_edits(
             )
             moved += 1
 
+        # 4. Delete removed pipes
         for cid in deleted_connection_ids:
             conn.execute("DELETE FROM connections WHERE id = ?", (int(cid),))
             deleted += 1
 
+        # 5. Insert drawn / connected pipes (resolving any temp asset IDs)
+        def _resolve_id(raw_id: Any) -> Optional[int]:
+            if raw_id is None:
+                return None
+            if isinstance(raw_id, str) and raw_id in temp_id_map:
+                return temp_id_map[raw_id]
+            try:
+                rid = int(raw_id)
+                return None if rid in del_set else rid
+            except (TypeError, ValueError):
+                return temp_id_map.get(str(raw_id))
+
         for nc in new_connections:
-            src_id = int(nc["from_asset_id"]) if nc.get("from_asset_id") is not None else None
-            dst_id = int(nc["to_asset_id"]) if nc.get("to_asset_id") is not None else None
+            src_id = _resolve_id(nc.get("from_asset_id"))
+            dst_id = _resolve_id(nc.get("to_asset_id"))
             fluid = str(nc.get("fluid_type", "Multiphase"))
             notes = str(nc.get("notes", ""))
             wps = nc.get("waypoints") or []
@@ -1021,7 +1111,13 @@ def apply_layout_edits(
         conn.commit()
     finally:
         conn.close()
-    return {"moved": moved, "added": added, "deleted": deleted}
+    return {
+        "added_assets": added_assets,
+        "deleted_assets": deleted_assets,
+        "moved": moved,
+        "added": added,
+        "deleted": deleted,
+    }
 
 
 def delete_connection(connection_id: int) -> None:

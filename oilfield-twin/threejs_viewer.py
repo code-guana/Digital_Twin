@@ -872,6 +872,52 @@ def build_facility_payload(
             }
         )
 
+    # Reusable vessel catalog for interactive "+ Add Vessel" placement inside Three.js
+    import db_config  # local import avoids any circular import issues at module load
+
+    tag_prefixes = {
+        "Well": "WL",
+        "Storage Tank": "TK",
+        "Gun Barrel": "GB",
+        "Test Separator": "TS",
+        "Bulk Separator": "BK",
+        "2-Phase Separator": "SP2",
+        "3-Phase Separator": "SP3",
+    }
+    catalog: List[Dict[str, Any]] = []
+    for eq_type in db_config.EQUIPMENT_TYPES:
+        geom = db_config.DEFAULT_GEOMETRY_3D.get(
+            eq_type, {"diameter_ft": 6.0, "length_ft": 16.0, "orientation": "horizontal"}
+        )
+        dummy_asset = {
+            "equipment_type": eq_type,
+            "diameter_ft": geom["diameter_ft"],
+            "length_ft": geom["length_ft"],
+            "orientation": geom["orientation"],
+            "service": "Oil" if eq_type == "Storage Tank" else eq_type,
+            "water_cut_pct": 10.0 if eq_type == "Storage Tank" else 50.0,
+        }
+        model_key, params = build_asset_spec(dummy_asset)
+        sig = hashlib.md5(json.dumps([model_key, params], sort_keys=True).encode("utf-8")).hexdigest()[:12]
+        if sig not in model_b64:
+            raw = glb_cache.get(sig)
+            if raw is None:
+                raw = generate_model_glb_bytes(model_key, **params)
+                glb_cache[sig] = raw
+            model_b64[sig] = base64.b64encode(raw).decode("ascii")
+        catalog.append(
+            {
+                "equipment_type": eq_type,
+                "sig": sig,
+                "prefix": tag_prefixes.get(eq_type, "EQ"),
+                "default_diameter_ft": float(geom["diameter_ft"]),
+                "default_length_ft": float(geom["length_ft"]),
+                "orientation": str(geom["orientation"]),
+            }
+        )
+
+    default_site = assets[0]["site"] if assets else "Battery 1"
+
     hash_src = json.dumps(
         {
             "assets": [(a["id"], a["sig"], a["x"], a["y"], a["z"], a["rot_deg"], a["ring_color"], a["selected"]) for a in asset_payload],
@@ -887,6 +933,9 @@ def build_facility_payload(
 
     return {
         "models": model_b64,
+        "catalog": catalog,
+        "materials": db_config.MATERIALS,
+        "defaultSite": default_site,
         "assets": asset_payload,
         "pipes": pipe_payload,
         "tintMode": color_by != "Realistic PBR + Status Rings",

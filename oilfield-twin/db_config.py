@@ -1,0 +1,656 @@
+"""Database configuration & portable CRUD layer (Local SQLite / Cloud LibSQL Turso).
+
+Toggle backend via environment variable (or .env file):
+    DB_BACKEND=local   -> stdlib sqlite3 at data/facilities.db (default)
+    DB_BACKEND=turso   -> cloud LibSQL/Turso via `libsql_experimental`
+
+Required env vars for `turso`:
+    TURSO_DATABASE_URL=libsql://...
+    TURSO_AUTH_TOKEN=...
+"""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
+
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv(Path(__file__).resolve().parent / ".env")
+except ImportError:
+    pass
+
+PROJECT_ROOT = Path(__file__).resolve().parent
+DEFAULT_LOCAL_DB = PROJECT_ROOT / "data" / "facilities.db"
+
+EQUIPMENT_TYPES: List[str] = [
+    "Well",
+    "Storage Tank",
+    "Gun Barrel",
+    "Test Separator",
+    "Bulk Separator",
+    "2-Phase Separator",
+    "3-Phase Separator",
+]
+
+MATERIALS: List[str] = [
+    "Carbon Steel",
+    "316L SS",
+    "Duplex 2205",
+    "Super Duplex 2507",
+    "Inconel 625",
+    "FRP",
+]
+
+COATING_OPTIONS: List[str] = ["None", "Good", "Fair", "Degraded"]
+
+ASSET_COLUMNS: List[str] = [
+    "tag",
+    "name",
+    "site",
+    "equipment_type",
+    "service",
+    "material",
+    "pressure_psig",
+    "temp_f",
+    "flow_bpd",
+    "gas_mmscfd",
+    "water_cut_pct",
+    "co2_mol_pct",
+    "h2s_ppm",
+    "chloride_ppm",
+    "ph",
+    "nominal_thk_in",
+    "current_thk_in",
+    "min_thk_in",
+    "coating_status",
+    "inhibitor_efficiency_pct",
+    "last_inspection_date",
+    "notes",
+]
+
+DEMO_ASSETS: List[Dict[str, Any]] = [
+    {
+        "tag": "WL-101",
+        "name": "Pad A Producing Well 1",
+        "site": "Permian Pad A",
+        "equipment_type": "Well",
+        "service": "Multiphase Wellstream",
+        "material": "Carbon Steel",
+        "pressure_psig": 320.0,
+        "temp_f": 135.0,
+        "flow_bpd": 650.0,
+        "gas_mmscfd": 1.2,
+        "water_cut_pct": 62.0,
+        "co2_mol_pct": 2.4,
+        "h2s_ppm": 25.0,
+        "chloride_ppm": 65000.0,
+        "ph": 5.4,
+        "nominal_thk_in": 0.365,
+        "current_thk_in": 0.312,
+        "min_thk_in": 0.215,
+        "coating_status": "None",
+        "inhibitor_efficiency_pct": 75.0,
+        "last_inspection_date": "2026-08-15",
+        "notes": "Continuous batch-inhibited flowline downstream of choke; UT checked at first elbow.",
+    },
+    {
+        "tag": "WL-102",
+        "name": "Pad A Producing Well 2 (Sour)",
+        "site": "Permian Pad A",
+        "equipment_type": "Well",
+        "service": "Sour Multiphase Wellstream",
+        "material": "Carbon Steel",
+        "pressure_psig": 480.0,
+        "temp_f": 148.0,
+        "flow_bpd": 410.0,
+        "gas_mmscfd": 0.9,
+        "water_cut_pct": 74.0,
+        "co2_mol_pct": 3.1,
+        "h2s_ppm": 450.0,
+        "chloride_ppm": 92000.0,
+        "ph": 4.9,
+        "nominal_thk_in": 0.432,
+        "current_thk_in": 0.335,
+        "min_thk_in": 0.280,
+        "coating_status": "None",
+        "inhibitor_efficiency_pct": 55.0,
+        "last_inspection_date": "2026-09-02",
+        "notes": "Sour service monitoring priority; schedule NACE MR0175 hardness verification.",
+    },
+    {
+        "tag": "TK-201",
+        "name": "Sales Oil Stock Tank 1",
+        "site": "Battery 1",
+        "equipment_type": "Storage Tank",
+        "service": "Stabilized Crude Oil",
+        "material": "Carbon Steel",
+        "pressure_psig": 0.2,
+        "temp_f": 88.0,
+        "flow_bpd": 1800.0,
+        "gas_mmscfd": 0.05,
+        "water_cut_pct": 1.5,
+        "co2_mol_pct": 1.2,
+        "h2s_ppm": 40.0,
+        "chloride_ppm": 55000.0,
+        "ph": 6.2,
+        "nominal_thk_in": 0.250,
+        "current_thk_in": 0.228,
+        "min_thk_in": 0.125,
+        "coating_status": "Good",
+        "inhibitor_efficiency_pct": 0.0,
+        "last_inspection_date": "2025-11-10",
+        "notes": "Epoxy bottom liner; watch for free-water accumulation & vapor-space H2S.",
+    },
+    {
+        "tag": "TK-202",
+        "name": "Produced Water Tank 1",
+        "site": "Battery 1",
+        "equipment_type": "Storage Tank",
+        "service": "Produced Water (Brine)",
+        "material": "FRP",
+        "pressure_psig": 0.1,
+        "temp_f": 95.0,
+        "flow_bpd": 2400.0,
+        "gas_mmscfd": 0.01,
+        "water_cut_pct": 99.5,
+        "co2_mol_pct": 0.8,
+        "h2s_ppm": 30.0,
+        "chloride_ppm": 105000.0,
+        "ph": 6.4,
+        "nominal_thk_in": 0.375,
+        "current_thk_in": 0.370,
+        "min_thk_in": 0.250,
+        "coating_status": "None",
+        "inhibitor_efficiency_pct": 0.0,
+        "last_inspection_date": "2026-04-20",
+        "notes": "Fiberglass brine tank; verify gas blanket to prevent O2 ingress downstream.",
+    },
+    {
+        "tag": "GB-301",
+        "name": "Central Gun Barrel / Wash Tank",
+        "site": "Battery 1",
+        "equipment_type": "Gun Barrel",
+        "service": "3-Phase Gravity Wash",
+        "material": "Carbon Steel",
+        "pressure_psig": 0.4,
+        "temp_f": 122.0,
+        "flow_bpd": 3200.0,
+        "gas_mmscfd": 0.15,
+        "water_cut_pct": 58.0,
+        "co2_mol_pct": 2.0,
+        "h2s_ppm": 120.0,
+        "chloride_ppm": 78000.0,
+        "ph": 5.6,
+        "nominal_thk_in": 0.312,
+        "current_thk_in": 0.242,
+        "min_thk_in": 0.160,
+        "coating_status": "Fair",
+        "inhibitor_efficiency_pct": 20.0,
+        "last_inspection_date": "2026-03-14",
+        "notes": "Internal water leg and emulsion interface band inspected every turnaround.",
+    },
+    {
+        "tag": "TS-401",
+        "name": "Pad A Test Separator (Tester)",
+        "site": "Battery 1",
+        "equipment_type": "Test Separator",
+        "service": "Intermittent Single-Well Test",
+        "material": "Carbon Steel",
+        "pressure_psig": 180.0,
+        "temp_f": 128.0,
+        "flow_bpd": 750.0,
+        "gas_mmscfd": 1.6,
+        "water_cut_pct": 55.0,
+        "co2_mol_pct": 2.8,
+        "h2s_ppm": 180.0,
+        "chloride_ppm": 72000.0,
+        "ph": 5.2,
+        "nominal_thk_in": 0.500,
+        "current_thk_in": 0.412,
+        "min_thk_in": 0.355,
+        "coating_status": "Degraded",
+        "inhibitor_efficiency_pct": 40.0,
+        "last_inspection_date": "2026-07-11",
+        "notes": "Sees sweet and sour wells alternately; internal coating showed blistering on last entry.",
+    },
+    {
+        "tag": "BK-501",
+        "name": "Battery 1 Bulk Separator",
+        "site": "Battery 1",
+        "equipment_type": "Bulk Separator",
+        "service": "Commingled Production",
+        "material": "Carbon Steel",
+        "pressure_psig": 145.0,
+        "temp_f": 126.0,
+        "flow_bpd": 4800.0,
+        "gas_mmscfd": 6.5,
+        "water_cut_pct": 60.0,
+        "co2_mol_pct": 2.2,
+        "h2s_ppm": 95.0,
+        "chloride_ppm": 74000.0,
+        "ph": 5.5,
+        "nominal_thk_in": 0.625,
+        "current_thk_in": 0.562,
+        "min_thk_in": 0.430,
+        "coating_status": "Fair",
+        "inhibitor_efficiency_pct": 65.0,
+        "last_inspection_date": "2026-06-05",
+        "notes": "High-rate manifold vessel; sand jetting system active monthly.",
+    },
+    {
+        "tag": "SP-2P-601",
+        "name": "Battery 2 Gas/Liquid Separator",
+        "site": "Battery 2",
+        "equipment_type": "2-Phase Separator",
+        "service": "Wet Gas + Total Liquid",
+        "material": "Carbon Steel",
+        "pressure_psig": 420.0,
+        "temp_f": 118.0,
+        "flow_bpd": 1900.0,
+        "gas_mmscfd": 12.0,
+        "water_cut_pct": 38.0,
+        "co2_mol_pct": 3.5,
+        "h2s_ppm": 15.0,
+        "chloride_ppm": 48000.0,
+        "ph": 5.1,
+        "nominal_thk_in": 0.750,
+        "current_thk_in": 0.668,
+        "min_thk_in": 0.510,
+        "coating_status": "None",
+        "inhibitor_efficiency_pct": 70.0,
+        "last_inspection_date": "2026-05-19",
+        "notes": "Monitor 12 o'clock top-of-vessel condensation and 6 o'clock liquid sump.",
+    },
+    {
+        "tag": "SP-3P-602",
+        "name": "Battery 2 3-Phase Separator A",
+        "site": "Battery 2",
+        "equipment_type": "3-Phase Separator",
+        "service": "Gas / Oil / High-Cl Brine",
+        "material": "316L SS",
+        "pressure_psig": 260.0,
+        "temp_f": 156.0,
+        "flow_bpd": 3600.0,
+        "gas_mmscfd": 5.4,
+        "water_cut_pct": 45.0,
+        "co2_mol_pct": 2.9,
+        "h2s_ppm": 60.0,
+        "chloride_ppm": 85000.0,
+        "ph": 5.3,
+        "nominal_thk_in": 0.500,
+        "current_thk_in": 0.486,
+        "min_thk_in": 0.340,
+        "coating_status": "None",
+        "inhibitor_efficiency_pct": 0.0,
+        "last_inspection_date": "2026-10-01",
+        "notes": "Legacy 316L vessel — flagged for Cl-SCC screening due to >140 °F and high chloride brine.",
+    },
+    {
+        "tag": "SP-3P-603",
+        "name": "Battery 2 3-Phase Separator B",
+        "site": "Battery 2",
+        "equipment_type": "3-Phase Separator",
+        "service": "Gas / Oil / High-Cl Brine",
+        "material": "Duplex 2205",
+        "pressure_psig": 260.0,
+        "temp_f": 156.0,
+        "flow_bpd": 3600.0,
+        "gas_mmscfd": 5.4,
+        "water_cut_pct": 45.0,
+        "co2_mol_pct": 2.9,
+        "h2s_ppm": 60.0,
+        "chloride_ppm": 85000.0,
+        "ph": 5.3,
+        "nominal_thk_in": 0.450,
+        "current_thk_in": 0.445,
+        "min_thk_in": 0.300,
+        "coating_status": "None",
+        "inhibitor_efficiency_pct": 0.0,
+        "last_inspection_date": "2026-10-01",
+        "notes": "Upgraded Duplex 2205 twin vessel installed alongside SP-3P-602 for chloride resistance.",
+    },
+]
+
+DEMO_INSPECTIONS: Dict[str, List[Dict[str, Any]]] = {
+    "WL-101": [
+        {"inspection_date": "2022-08-15", "measured_thk_in": 0.362, "method": "UT Grid", "inspector": "J. Morales", "notes": "Baseline post-startup"},
+        {"inspection_date": "2024-08-18", "measured_thk_in": 0.338, "method": "UT Grid", "inspector": "J. Morales", "notes": "First elbow 6 o'clock"},
+        {"inspection_date": "2026-08-15", "measured_thk_in": 0.312, "method": "UT Grid", "inspector": "A. Patel", "notes": "Steady loss; verify inhibitor pump"},
+    ],
+    "WL-102": [
+        {"inspection_date": "2023-09-01", "measured_thk_in": 0.420, "method": "UT Spot", "inspector": "A. Patel", "notes": "Sour flowline survey"},
+        {"inspection_date": "2025-03-04", "measured_thk_in": 0.376, "method": "UT Grid", "inspector": "A. Patel", "notes": "Accelerated loss observed"},
+        {"inspection_date": "2026-09-02", "measured_thk_in": 0.335, "method": "UT Grid", "inspector": "M. Chen", "notes": "Flagged for chemical audit"},
+    ],
+    "GB-301": [
+        {"inspection_date": "2020-03-10", "measured_thk_in": 0.310, "method": "API 653 Internal", "inspector": "R. Brooks", "notes": "Lower course near interface"},
+        {"inspection_date": "2023-03-12", "measured_thk_in": 0.278, "method": "UT Shell", "inspector": "R. Brooks", "notes": "Moderate interface pitting"},
+        {"inspection_date": "2026-03-14", "measured_thk_in": 0.242, "method": "UT Shell", "inspector": "J. Morales", "notes": "Track water leg drain"},
+    ],
+    "TS-401": [
+        {"inspection_date": "2021-07-10", "measured_thk_in": 0.496, "method": "API 510 Internal", "inspector": "M. Chen", "notes": "Baseline entry"},
+        {"inspection_date": "2024-07-12", "measured_thk_in": 0.451, "method": "UT Grid", "inspector": "M. Chen", "notes": "Coating blisters noted"},
+        {"inspection_date": "2026-07-11", "measured_thk_in": 0.412, "method": "UT Grid", "inspector": "A. Patel", "notes": "Degraded coating near inlet"},
+    ],
+    "BK-501": [
+        {"inspection_date": "2022-06-01", "measured_thk_in": 0.618, "method": "API 510 Internal", "inspector": "R. Brooks", "notes": "Good general condition"},
+        {"inspection_date": "2024-06-03", "measured_thk_in": 0.590, "method": "UT Grid", "inspector": "J. Morales", "notes": "Bottom sand edge wear"},
+        {"inspection_date": "2026-06-05", "measured_thk_in": 0.562, "method": "UT Grid", "inspector": "J. Morales", "notes": "Sand jetting effective"},
+    ],
+}
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def get_backend() -> str:
+    """Return active backend name: 'local' or 'turso'."""
+    raw = os.getenv("DB_BACKEND", "local").strip().lower()
+    if raw in {"turso", "libsql", "cloud"}:
+        return "turso"
+    return "local"
+
+
+def get_local_db_path() -> Path:
+    """Resolve the local SQLite database path (default: data/facilities.db)."""
+    env_path = os.getenv("LOCAL_DB_PATH", "").strip()
+    if env_path:
+        p = Path(env_path)
+        return p if p.is_absolute() else PROJECT_ROOT / p
+    return DEFAULT_LOCAL_DB
+
+
+def get_db_config_info() -> Dict[str, Any]:
+    """Safe summary of DB configuration without exposing secrets."""
+    backend = get_backend()
+    if backend == "turso":
+        url = os.getenv("TURSO_DATABASE_URL", "").strip()
+        host = urlparse(url).netloc if url else "(not set)"
+        return {
+            "backend": "turso",
+            "label": "Cloud SQLite (LibSQL / Turso)",
+            "target": host,
+            "token_configured": bool(os.getenv("TURSO_AUTH_TOKEN", "").strip()),
+        }
+    return {
+        "backend": "local",
+        "label": "Local SQLite",
+        "target": str(get_local_db_path()),
+        "token_configured": None,
+    }
+
+
+def _open_connection():
+    """Create a raw sqlite3 or libsql_experimental connection."""
+    backend = get_backend()
+    if backend == "turso":
+        url = os.getenv("TURSO_DATABASE_URL", "").strip()
+        token = os.getenv("TURSO_AUTH_TOKEN", "").strip()
+        if not url or not token:
+            raise RuntimeError(
+                "DB_BACKEND=turso requires TURSO_DATABASE_URL and TURSO_AUTH_TOKEN "
+                "environment variables (see .env.example)."
+            )
+        try:
+            import libsql_experimental as libsql  # type: ignore
+        except ImportError as exc:
+            raise RuntimeError(
+                "libsql-experimental is not installed. Uncomment it in "
+                "requirements.txt and run `pip install libsql-experimental`."
+            ) from exc
+        return libsql.connect(database=url, auth_token=token)
+
+    db_path = get_local_db_path()
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path), check_same_thread=False)
+    conn.execute("PRAGMA foreign_keys = ON;")
+    return conn
+
+
+def _rows_to_dicts(cursor: Any) -> List[Dict[str, Any]]:
+    cols = [desc[0] for desc in (cursor.description or [])]
+    return [dict(zip(cols, row)) for row in cursor.fetchall()]
+
+
+def init_db(seed_if_empty: bool = True) -> None:
+    """Create schema tables if missing and optionally seed demo oilfield assets."""
+    conn = _open_connection()
+    try:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS assets (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                tag TEXT NOT NULL UNIQUE,
+                name TEXT NOT NULL,
+                site TEXT NOT NULL,
+                equipment_type TEXT NOT NULL,
+                service TEXT NOT NULL DEFAULT '',
+                material TEXT NOT NULL,
+                pressure_psig REAL NOT NULL DEFAULT 0.0,
+                temp_f REAL NOT NULL DEFAULT 100.0,
+                flow_bpd REAL NOT NULL DEFAULT 0.0,
+                gas_mmscfd REAL NOT NULL DEFAULT 0.0,
+                water_cut_pct REAL NOT NULL DEFAULT 50.0,
+                co2_mol_pct REAL NOT NULL DEFAULT 1.0,
+                h2s_ppm REAL NOT NULL DEFAULT 0.0,
+                chloride_ppm REAL NOT NULL DEFAULT 25000.0,
+                ph REAL NOT NULL DEFAULT 6.0,
+                nominal_thk_in REAL NOT NULL DEFAULT 0.500,
+                current_thk_in REAL NOT NULL DEFAULT 0.450,
+                min_thk_in REAL NOT NULL DEFAULT 0.250,
+                coating_status TEXT NOT NULL DEFAULT 'None',
+                inhibitor_efficiency_pct REAL NOT NULL DEFAULT 0.0,
+                last_inspection_date TEXT NOT NULL DEFAULT '',
+                notes TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS inspections (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                asset_id INTEGER NOT NULL,
+                inspection_date TEXT NOT NULL,
+                measured_thk_in REAL NOT NULL,
+                method TEXT NOT NULL DEFAULT 'UT Grid',
+                inspector TEXT NOT NULL DEFAULT '',
+                notes TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (asset_id) REFERENCES assets(id) ON DELETE CASCADE
+            )
+            """
+        )
+        conn.commit()
+
+        if seed_if_empty:
+            cur = conn.execute("SELECT COUNT(*) FROM assets")
+            count = cur.fetchone()[0]
+            if count == 0:
+                _seed_demo_data(conn)
+    finally:
+        conn.close()
+
+
+def _seed_demo_data(conn: Any) -> None:
+    now = _now_iso()
+    cols = ASSET_COLUMNS + ["created_at", "updated_at"]
+    placeholders = ", ".join(["?"] * len(cols))
+    col_sql = ", ".join(cols)
+
+    tag_to_id: Dict[str, int] = {}
+    for asset in DEMO_ASSETS:
+        values = [asset[c] for c in ASSET_COLUMNS] + [now, now]
+        conn.execute(
+            f"INSERT INTO assets ({col_sql}) VALUES ({placeholders})",
+            values,
+        )
+        cur = conn.execute("SELECT id FROM assets WHERE tag = ?", (asset["tag"],))
+        tag_to_id[asset["tag"]] = int(cur.fetchone()[0])
+
+    for tag, records in DEMO_INSPECTIONS.items():
+        asset_id = tag_to_id.get(tag)
+        if asset_id is None:
+            continue
+        for rec in records:
+            conn.execute(
+                """
+                INSERT INTO inspections
+                    (asset_id, inspection_date, measured_thk_in, method, inspector, notes, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    asset_id,
+                    rec["inspection_date"],
+                    rec["measured_thk_in"],
+                    rec["method"],
+                    rec["inspector"],
+                    rec["notes"],
+                    now,
+                ),
+            )
+    conn.commit()
+
+
+def reset_demo_data() -> None:
+    """Clear all assets/inspections and re-seed demo records."""
+    conn = _open_connection()
+    try:
+        conn.execute("DELETE FROM inspections")
+        conn.execute("DELETE FROM assets")
+        _seed_demo_data(conn)
+    finally:
+        conn.close()
+
+
+def list_assets() -> List[Dict[str, Any]]:
+    """Return all assets ordered by site and tag."""
+    conn = _open_connection()
+    try:
+        cur = conn.execute("SELECT * FROM assets ORDER BY site, tag")
+        return _rows_to_dicts(cur)
+    finally:
+        conn.close()
+
+
+def get_asset(asset_id: int) -> Optional[Dict[str, Any]]:
+    """Return one asset dict by primary key id."""
+    conn = _open_connection()
+    try:
+        cur = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,))
+        rows = _rows_to_dicts(cur)
+        return rows[0] if rows else None
+    finally:
+        conn.close()
+
+
+def create_asset(data: Dict[str, Any]) -> int:
+    """Insert a new asset record and return its id."""
+    now = _now_iso()
+    cols = ASSET_COLUMNS + ["created_at", "updated_at"]
+    placeholders = ", ".join(["?"] * len(cols))
+    values = [data[c] for c in ASSET_COLUMNS] + [now, now]
+    conn = _open_connection()
+    try:
+        conn.execute(
+            f"INSERT INTO assets ({', '.join(cols)}) VALUES ({placeholders})",
+            values,
+        )
+        conn.commit()
+        cur = conn.execute("SELECT id FROM assets WHERE tag = ?", (data["tag"],))
+        return int(cur.fetchone()[0])
+    finally:
+        conn.close()
+
+
+def update_asset(asset_id: int, data: Dict[str, Any]) -> None:
+    """Update an existing asset record."""
+    now = _now_iso()
+    assignments = ", ".join([f"{c} = ?" for c in ASSET_COLUMNS] + ["updated_at = ?"])
+    values = [data[c] for c in ASSET_COLUMNS] + [now, asset_id]
+    conn = _open_connection()
+    try:
+        conn.execute(f"UPDATE assets SET {assignments} WHERE id = ?", values)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def delete_asset(asset_id: int) -> None:
+    """Delete an asset and its cascaded inspections."""
+    conn = _open_connection()
+    try:
+        conn.execute("DELETE FROM assets WHERE id = ?", (asset_id,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def list_inspections(asset_id: Optional[int] = None) -> List[Dict[str, Any]]:
+    """Return inspection rows (filtered by asset_id if provided)."""
+    conn = _open_connection()
+    try:
+        if asset_id is None:
+            cur = conn.execute(
+                """
+                SELECT i.*, a.tag AS asset_tag
+                FROM inspections i
+                JOIN assets a ON a.id = i.asset_id
+                ORDER BY i.inspection_date ASC, i.id ASC
+                """
+            )
+        else:
+            cur = conn.execute(
+                """
+                SELECT * FROM inspections
+                WHERE asset_id = ?
+                ORDER BY inspection_date ASC, id ASC
+                """,
+                (asset_id,),
+            )
+        return _rows_to_dicts(cur)
+    finally:
+        conn.close()
+
+
+def add_inspection(
+    asset_id: int,
+    inspection_date: str,
+    measured_thk_in: float,
+    method: str = "UT Grid",
+    inspector: str = "",
+    notes: str = "",
+    update_asset_thickness: bool = True,
+) -> None:
+    """Log an inspection record and optionally update the asset's current thickness."""
+    now = _now_iso()
+    conn = _open_connection()
+    try:
+        conn.execute(
+            """
+            INSERT INTO inspections
+                (asset_id, inspection_date, measured_thk_in, method, inspector, notes, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (asset_id, inspection_date, measured_thk_in, method, inspector, notes, now),
+        )
+        if update_asset_thickness:
+            conn.execute(
+                """
+                UPDATE assets
+                SET current_thk_in = ?, last_inspection_date = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (measured_thk_in, inspection_date, now, asset_id),
+            )
+        conn.commit()
+    finally:
+        conn.close()

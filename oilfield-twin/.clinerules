@@ -1,0 +1,18 @@
+# .clinerules — Oilfield Digital Twin
+
+You are working on an upstream oilfield facilities digital twin (wells, storage tanks, gun barrels, test separators, bulk separators, 2-phase and 3-phase separators).
+
+## Repository Structure
+- `.github/copilot-instructions.md`, `CLAUDE.md`, `.clinerules` — AI assistant instructions.
+- `wiki/equipment_glossary.md` & `wiki/corrosion_notes.md` — Karpathy-style plain Markdown domain notes.
+- `db_config.py` — Toggle between local SQLite (`data/facilities.db`) and cloud LibSQL/Turso via `DB_BACKEND`.
+- `physics.py` — Transparent, unit-explicit corrosion and remaining-life equations (pure Python, no Streamlit/DB imports).
+- `app.py` — Streamlit GUI.
+- `requirements.txt` — Minimal, Windows-friendly Python dependencies.
+
+## Rules
+1. Keep all engineering calculations in `physics.py` with explicit units, assumptions, and returned factor breakdowns.
+2. Always note when a value is a screening heuristic vs a formal code/standard calculation (API 510/653/570, NACE MR0175/ISO 15156).
+3. Use portable SQLite/LibSQL SQL (`?` placeholders). Load Turso credentials strictly from env vars / `.env`.
+4. Keep `wiki/` notes crisp, plain Markdown, and synchronized when adding equipment types or corrosion rules.
+5. Prefer simple, readable Python over premature abstractions.

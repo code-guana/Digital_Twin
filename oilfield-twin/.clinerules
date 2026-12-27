@@ -7,7 +7,9 @@ You are working on an upstream oilfield facilities digital twin (wells, storage 
 - `wiki/equipment_glossary.md` & `wiki/corrosion_notes.md` — Karpathy-style plain Markdown domain notes.
 - `db_config.py` — Toggle between local SQLite (`data/facilities.db`) and cloud LibSQL/Turso via `DB_BACKEND`, plus 3D asset geometry and piping `connections`.
 - `physics.py` — Transparent, unit-explicit corrosion and remaining-life equations (pure Python, no Streamlit/DB imports).
-- `scene_3d.py` — Parametric Plotly 3D pad scene and single-vessel cutaway builders (no Streamlit/DB imports).
+- `vessels/` — Parametric oilfield vessel kit (`mesh_lib.py`, `build_vessels.py`, `oilfield_vessels_blender.py`).
+- `models/` — Pre-exported `.glb` assets from `vessels/build_vessels.py`.
+- `threejs_viewer.py` — Three.js + glTF 2.0 (`.glb`) facility pad and single-vessel viewer (uses `numpy`, no Blender needed on server).
 - `app.py` — Streamlit GUI.
 - `requirements.txt` — Minimal, Windows-friendly Python dependencies.
 

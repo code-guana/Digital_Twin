@@ -18,13 +18,27 @@ import streamlit as st
 
 import db_config
 import physics
-import scene_3d
+import threejs_viewer
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 WIKI_DIR = PROJECT_ROOT / "wiki"
 
-STATUS_COLORS = scene_3d.STATUS_COLORS
+STATUS_COLORS = threejs_viewer.STATUS_COLORS
 ALERT_ORDER = {"critical": 0, "warning": 1, "info": 2}
+
+
+@st.cache_data(show_spinner=False)
+def _cached_model_glb(model_key: str, params_json: str) -> bytes:
+    import json
+
+    return threejs_viewer.generate_model_glb_bytes(model_key, **json.loads(params_json))
+
+
+def _get_asset_glb(asset: Dict[str, Any]) -> tuple[bytes, str]:
+    import json
+
+    model_key, params = threejs_viewer.build_asset_spec(asset)
+    return _cached_model_glb(model_key, json.dumps(params, sort_keys=True)), model_key
 
 
 def _bootstrap_db() -> None:
@@ -287,20 +301,25 @@ def _render_3d_facility_view(
     evaluations: Dict[int, tuple[physics.CorrosionResult, physics.RemainingLifeResult, Optional[tuple[float, float, str, str]]]],
     connections: List[Dict[str, Any]],
 ) -> None:
-    st.header("3D Facility Digital Twin View")
+    st.header("3D Facility Digital Twin View (Three.js + .glb)")
     st.caption(
-        "Parametric Plotly 3D pad generated live from SQLite/LibSQL geometry & coordinates. "
-        "Orbit, zoom, and hover any vessel or flowline for live corrosion telemetry."
+        "Authentic parametric PBR oilfield models generated via `vessels/build_vessels.py` "
+        "(zero Blender required on server) and rendered interactively in Three.js."
     )
 
     if not filtered_assets:
         st.warning("No assets match the current sidebar filters.")
         return
 
-    c1, c2, c3, c4 = st.columns([1.3, 1.3, 0.8, 0.8])
+    c1, c2, c3, c4 = st.columns([1.4, 1.3, 0.75, 0.75])
     color_by = c1.selectbox(
-        "Color Vessels By",
-        ["Risk Status", "Corrosion Rate (mpy)", "Material Alerts"],
+        "Color Mode",
+        [
+            "Realistic PBR + Status Rings",
+            "Risk Status Tint",
+            "Corrosion Rate Tint",
+            "Material Alerts Tint",
+        ],
     )
     focus_options: Dict[str, Optional[Dict[str, Any]]] = {"(Show All Equally)": None}
     for a in filtered_assets:
@@ -310,23 +329,26 @@ def _render_3d_facility_view(
     show_piping = c3.checkbox("Show Piping", value=True)
     show_labels = c4.checkbox("Show Tag Labels", value=True)
 
+    glb_cache: Dict[str, bytes] = st.session_state.setdefault("threejs_glb_cache", {})
+
     scene_col, info_col = st.columns([2.4, 1.0])
 
     with scene_col:
-        fig = scene_3d.build_facility_scene(
+        threejs_viewer.render_facility_scene(
             assets=filtered_assets,
             evaluations=evaluations,
+            glb_cache=glb_cache,
             connections=connections,
             color_by=color_by,
             show_piping=show_piping,
             show_labels=show_labels,
             highlight_asset_id=int(sel_asset["id"]) if sel_asset is not None else None,
+            height=600,
         )
-        st.plotly_chart(fig, use_container_width=True)
 
-        if color_by == "Risk Status":
+        if color_by in {"Realistic PBR + Status Rings", "Risk Status Tint"}:
             st.caption("Legend: Teal = Healthy (>5 yr) • Amber = Watch (2–5 yr) • Red = Critical (<2 yr) • Dark Red = Retire / Below t_min")
-        elif color_by == "Material Alerts":
+        elif color_by == "Material Alerts Tint":
             st.caption("Legend: Magenta = Critical Alert (e.g., Cl⁻-SCC / FRP temp / high CR) • Amber = Warning • Blue = No Crit/Warn Alert")
         else:
             st.caption("Legend: Teal = Low Governing CR • Amber = Moderate • Red = Highest CR in current filter")
@@ -348,6 +370,14 @@ def _render_3d_facility_view(
                 f"| Ø `{sel_asset.get('diameter_ft', 6):.1f}` × `{sel_asset.get('length_ft', 16):.1f}` ft "
                 f"({sel_asset.get('orientation', 'horizontal')})"
             )
+            sel_glb, sel_model_key = _get_asset_glb(sel_asset)
+            st.download_button(
+                f"Download {sel_asset['tag']}.glb ({len(sel_glb) / 1024:.0f} KB)",
+                data=sel_glb,
+                file_name=f"{sel_asset['tag']}_{sel_model_key}.glb",
+                mime="model/gltf-binary",
+                use_container_width=True,
+            )
             if corr.alerts:
                 st.markdown("**Alerts**")
                 for a in sorted(corr.alerts, key=lambda x: ALERT_ORDER.get(x.severity, 9)):
@@ -364,12 +394,56 @@ def _render_3d_facility_view(
             st.write(f"**Assets visible:** {len(filtered_assets)}")
             st.write(f"**Piping links:** {len(connections)}")
             st.markdown(
-                "- Pick any equipment in **Highlight / Inspect Asset** to spotlight it on the pad.\n"
+                "- Pick any equipment in **Highlight / Inspect Asset** to spotlight it and download its `.glb`.\n"
                 "- Add or reposition equipment in **Manage Assets → 3D Layout & Geometry**.\n"
-                "- Open **Asset Twin & Simulator** for a translucent fluid-level cutaway."
+                "- Open **Parametric Vessel Kit Configurator** below to preview/export **16 / 20 / 25 ft** tank presets."
             )
 
     st.divider()
+    with st.expander("Parametric Vessel Kit Configurator & .glb Export (16 / 20 / 25 ft Presets)", expanded=False):
+        import json
+
+        k_left, k_right = st.columns([1.0, 2.0])
+        with k_left:
+            vessel = st.selectbox("Vessel Preset", threejs_viewer.KIT_VESSEL_TYPES, key="kit_vessel_type")
+            params: Dict[str, Any] = {}
+            if vessel == "water_oil_tanks":
+                preset = st.radio("Tank Height Preset", ["16 ft", "20 ft", "25 ft", "Custom"], horizontal=True, key="kit_tank_preset")
+                default_h = {"16 ft": 16.0, "20 ft": 20.0, "25 ft": 25.0}.get(preset, 16.0)
+                params["oil_height_ft"] = st.slider("Oil Tank Height (ft)", 10.0, 32.0, default_h, 0.5, key="kit_oil_h")
+                params["water_height_ft"] = st.slider("Water Tank Height (ft)", 10.0, 32.0, default_h, 0.5, key="kit_wat_h")
+                params["tank_diameter_ft"] = st.slider("Tank Diameter (ft)", 8.0, 18.0, 12.0, 0.5, key="kit_tank_d")
+                params["include_berm"] = st.checkbox("Containment Berm", True, key="kit_berm")
+                params["include_catwalk"] = st.checkbox("Catwalk", True, key="kit_cw")
+                params["include_stairway"] = st.checkbox("Stairway", True, key="kit_st")
+                params["include_equalizer"] = st.checkbox("Gas Equalizer", True, key="kit_eq")
+            elif vessel == "gun_barrel":
+                params["tank_height_ft"] = st.slider("Shell Height (ft)", 10.0, 32.0, 16.0, 0.5, key="kit_gb_h")
+                params["tank_diameter_ft"] = st.slider("Diameter (ft)", 8.0, 18.0, 12.0, 0.5, key="kit_gb_d")
+                params["water_leg_crest_pct"] = st.slider("U-Tube Crest (%)", 55.0, 92.0, 86.0, 1.0, key="kit_gb_c")
+                params["num_pipelets"] = st.slider("Skim Oil Pipelets", 2, 12, 6, 1, key="kit_gb_p")
+            elif vessel == "tester_vessel":
+                params["shell_length_ft"] = st.slider("Shell Length (ft)", 7.0, 20.0, 10.2, 0.5, key="kit_tv_l")
+                params["vessel_diameter_ft"] = st.slider("Diameter (ft)", 2.5, 6.0, 3.8, 0.2, key="kit_tv_d")
+            elif vessel == "two_phase_separator":
+                params["shell_height_ft"] = st.slider("Shell Height (ft)", 7.0, 22.0, 10.6, 0.5, key="kit_s2_h")
+                params["vessel_diameter_ft"] = st.slider("Diameter (ft)", 2.8, 7.5, 4.5, 0.2, key="kit_s2_d")
+            elif vessel == "three_phase_heater_treater":
+                params["shell_length_ft"] = st.slider("Shell Length (ft)", 12.0, 32.0, 16.6, 0.5, key="kit_ht_l")
+                params["vessel_diameter_ft"] = st.slider("Diameter (ft)", 4.5, 10.0, 6.3, 0.2, key="kit_ht_d")
+                params["stack_height_ft"] = st.slider("Flue Stack Top (ft)", 12.0, 28.0, 17.5, 0.5, key="kit_ht_s")
+
+            kit_glb = _cached_model_glb(vessel, json.dumps(params, sort_keys=True))
+            st.download_button(
+                label=f"Download {vessel}.glb ({len(kit_glb) / 1024:.0f} KB)",
+                data=kit_glb,
+                file_name=f"{vessel}.glb",
+                mime="model/gltf-binary",
+                use_container_width=True,
+            )
+        with k_right:
+            threejs_viewer.render_single_glb_viewer(kit_glb, accent_color="#2B6CB0", height=480)
+
     with st.expander("Manage Piping Connections (3D Flowlines)", expanded=False):
         p_left, p_right = st.columns([1.4, 1])
         with p_left:
@@ -515,10 +589,22 @@ def _render_asset_simulator(
         p3.metric("CO₂ / H₂S Ratio", ratio_txt)
         p4.metric("Rem. Allowance", f"{wi_rl.corrosion_allowance_in:.3f} in.")
 
-        st.markdown("#### 3D Vessel Cutaway (Live Fluid Levels & Primary Corrosion Zone)")
-        cut_fig, zone_note = scene_3d.build_vessel_cutaway(asset, wi_wc, wi_corr, wi_rl)
-        st.plotly_chart(cut_fig, use_container_width=True)
-        st.caption(zone_note)
+        st.markdown("#### 3D Vessel Model (Three.js `.glb` — Parametric from DB Dimensions)")
+        vessel_glb, vessel_model_key = _get_asset_glb(asset)
+        threejs_viewer.render_single_glb_viewer(
+            vessel_glb,
+            accent_color=STATUS_COLORS.get(wi_rl.status, "#64748B"),
+            height=400,
+        )
+        v_note_col, v_dl_col = st.columns([2.2, 1.0])
+        v_note_col.caption(threejs_viewer.corrosion_zone_note(asset["equipment_type"]))
+        v_dl_col.download_button(
+            f"Download {asset['tag']}.glb ({len(vessel_glb) / 1024:.0f} KB)",
+            data=vessel_glb,
+            file_name=f"{asset['tag']}_{vessel_model_key}.glb",
+            mime="model/gltf-binary",
+            use_container_width=True,
+        )
 
         st.markdown("#### Material & Chemistry Screening Alerts")
         if not wi_corr.alerts:

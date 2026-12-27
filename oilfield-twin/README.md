@@ -16,7 +16,14 @@ oilfield-twin/
 │   └── facilities.db             # Local SQLite database (auto-created on first run)
 ├── db_config.py                  # Toggle local SQLite vs cloud LibSQL/Turso + 3D layout & piping
 ├── physics.py                    # Transparent corrosion & remaining-life equations
-├── scene_3d.py                   # Parametric Plotly 3D facility pad & vessel cutaway builders
+├── vessels/                      # Shared parametric glTF 2.0 kit (Blender + Streamlit + Three.js)
+│   ├── mesh_lib.py               # Geometry primitives, PBR materials & .glb/.gltf exporter
+│   ├── build_vessels.py          # Gun barrel, water/oil tanks, tester, 2-phase, 3-phase heater treater
+│   ├── oilfield_vessels_blender.py
+│   ├── streamlit_threejs_example.py
+│   └── README.md
+├── models/                       # Pre-exported .glb vessel models & manifest.json
+├── threejs_viewer.py             # Three.js .glb facility pad & single-vessel viewer
 ├── app.py                        # Streamlit GUI
 ├── requirements.txt
 └── .env.example

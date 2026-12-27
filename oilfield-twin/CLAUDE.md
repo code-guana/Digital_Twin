@@ -7,8 +7,10 @@ This repo is a lightweight, transparent oilfield facilities digital twin built w
 - `wiki/corrosion_notes.md` — Oil/water emulsion, CO₂/H₂S, chloride, material rules, and remaining-life screening notes.
 - `db_config.py` — Backend toggle (`DB_BACKEND=local` or `turso`), schema init + 3D migration, demo seeding, asset/inspection/connection CRUD helpers.
 - `physics.py` — Pure, deterministic corrosion & remaining-life equations (no UI or DB imports).
-- `scene_3d.py` — Parametric Plotly 3D pad & translucent vessel cutaway builders (driven by DB geometry & `physics.py` status).
-- `app.py` — Streamlit GUI (Fleet Overview, 3D Facility View, Asset Twin & Simulator, Asset CRUD, Wiki Viewer/Editor, DB & Equations).
+- `vessels/` — Shared parametric glTF 2.0 vessel kit (`mesh_lib.py`, `build_vessels.py`, Blender N-panel add-on `oilfield_vessels_blender.py`, standalone Three.js example).
+- `models/` — Pre-generated `.glb` facility models (`gun_barrel`, `water_oil_tanks`, `tester_vessel`, `two_phase_separator`, `three_phase_heater_treater`).
+- `threejs_viewer.py` — Interactive Three.js `.glb` pad & single-vessel viewer (replaces Plotly 3D; driven by DB geometry & `physics.py` status).
+- `app.py` — Streamlit GUI (Fleet Overview, 3D Facility View with Vessel Kit Configurator, Asset Twin & Simulator, Asset CRUD, Wiki Viewer/Editor, DB & Equations).
 - `data/facilities.db` — Auto-created local SQLite database (gitignored).
 
 ## Conventions

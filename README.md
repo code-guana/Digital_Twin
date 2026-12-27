@@ -17,16 +17,4 @@ Built with **Python**, **Streamlit**, and **SQLModel (SQLite)**, this app lets o
 
 ## Project Structure
 
-```text
-oilfield-twin/
-├── .cursor/rules/            # Cursor & pstack project rules
-├── wiki/                     # Persistent domain knowledge base (equipment & corrosion notes)
-├── docs/spec.md              # Architecture & physics invariants
-├── src/
-│   ├── db.py                 # SQLModel schema & SQLite multi-facility storage
-│   ├── corrosion_engine.py   # Deterministic wall-loss & rate calculators
-│   └── allocation.py         # Well-to-equipment flow/pressure routing
-├── tests/
-│   └── test_corrosion.py     # Mass-balance & monotonic wall-loss checks
-├── app.py                    # Streamlit GUI entry point
-└── requirements.txt
+

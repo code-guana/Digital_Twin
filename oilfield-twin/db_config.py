@@ -11,6 +11,7 @@ Required env vars for `turso`:
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 from datetime import datetime, timezone
@@ -532,6 +533,49 @@ def _rows_to_dicts(cursor: Any) -> List[Dict[str, Any]]:
     return [dict(zip(cols, row)) for row in cursor.fetchall()]
 
 
+def _ensure_connections_schema(conn: Any) -> None:
+    """Ensure connections table allows freeform pipelines (nullable FKs) and waypoints_json."""
+    cur = conn.execute("PRAGMA table_info(connections)")
+    cols = cur.fetchall()
+    if not cols:
+        return
+    col_names = {row[1] for row in cols}
+    from_notnull = any(row[1] == "from_asset_id" and int(row[3]) == 1 for row in cols)
+
+    if "waypoints_json" in col_names and not from_notnull:
+        return
+
+    # Rebuild table cleanly to support nullable asset FKs + waypoints_json
+    conn.execute("PRAGMA foreign_keys = OFF;")
+    try:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS connections_new (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                from_asset_id INTEGER NULL,
+                to_asset_id INTEGER NULL,
+                fluid_type TEXT NOT NULL DEFAULT 'Multiphase',
+                notes TEXT NOT NULL DEFAULT '',
+                waypoints_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (from_asset_id) REFERENCES assets(id) ON DELETE CASCADE,
+                FOREIGN KEY (to_asset_id) REFERENCES assets(id) ON DELETE CASCADE
+            )
+            """
+        )
+        wp_expr = "waypoints_json" if "waypoints_json" in col_names else "'[]'"
+        conn.execute(
+            f"""
+            INSERT INTO connections_new (id, from_asset_id, to_asset_id, fluid_type, notes, waypoints_json, created_at)
+            SELECT id, from_asset_id, to_asset_id, fluid_type, notes, {wp_expr}, created_at
+            FROM connections
+            """
+        )
+        conn.execute("DROP TABLE connections")
+        conn.execute("ALTER TABLE connections_new RENAME TO connections")
+        conn.commit()
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON;")
 def _ensure_3d_columns(conn: Any) -> None:
     """Safely migrate pre-3D databases by adding missing geometry columns."""
     cur = conn.execute("PRAGMA table_info(assets)")
@@ -640,10 +684,11 @@ def init_db(seed_if_empty: bool = True) -> None:
             """
             CREATE TABLE IF NOT EXISTS connections (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                from_asset_id INTEGER NOT NULL,
-                to_asset_id INTEGER NOT NULL,
+                from_asset_id INTEGER NULL,
+                to_asset_id INTEGER NULL,
                 fluid_type TEXT NOT NULL DEFAULT 'Multiphase',
                 notes TEXT NOT NULL DEFAULT '',
+                waypoints_json TEXT NOT NULL DEFAULT '[]',
                 created_at TEXT NOT NULL,
                 FOREIGN KEY (from_asset_id) REFERENCES assets(id) ON DELETE CASCADE,
                 FOREIGN KEY (to_asset_id) REFERENCES assets(id) ON DELETE CASCADE
@@ -653,6 +698,7 @@ def init_db(seed_if_empty: bool = True) -> None:
         conn.commit()
 
         _ensure_3d_columns(conn)
+        _ensure_connections_schema(conn)
 
         if seed_if_empty:
             cur = conn.execute("SELECT COUNT(*) FROM assets")
@@ -881,15 +927,17 @@ def add_inspection(
 
 
 def list_connections() -> List[Dict[str, Any]]:
-    """Return all piping connections joined with source/destination tags."""
+    """Return all piping connections joined with source/destination tags (LEFT JOIN for freeform lines)."""
     conn = _open_connection()
     try:
         cur = conn.execute(
             """
-            SELECT c.*, a1.tag AS from_tag, a2.tag AS to_tag
+            SELECT c.*,
+                   COALESCE(a1.tag, 'Freeform') AS from_tag,
+                   COALESCE(a2.tag, 'Freeform') AS to_tag
             FROM connections c
-            JOIN assets a1 ON a1.id = c.from_asset_id
-            JOIN assets a2 ON a2.id = c.to_asset_id
+            LEFT JOIN assets a1 ON a1.id = c.from_asset_id
+            LEFT JOIN assets a2 ON a2.id = c.to_asset_id
             ORDER BY c.id ASC
             """
         )
@@ -899,25 +947,81 @@ def list_connections() -> List[Dict[str, Any]]:
 
 
 def create_connection(
-    from_asset_id: int,
-    to_asset_id: int,
+    from_asset_id: Optional[int],
+    to_asset_id: Optional[int],
     fluid_type: str = "Multiphase",
     notes: str = "",
-) -> None:
-    """Add a piping connection between two facility assets."""
+    waypoints: Optional[List[List[float]]] = None,
+) -> int:
+    """Add a piping connection (asset-to-asset or freeform polyline) and return its id."""
     now = _now_iso()
+    wp_json = json.dumps(waypoints or [])
     conn = _open_connection()
     try:
-        conn.execute(
+        cur = conn.execute(
             """
-            INSERT INTO connections (from_asset_id, to_asset_id, fluid_type, notes, created_at)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO connections (from_asset_id, to_asset_id, fluid_type, notes, waypoints_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
-            (from_asset_id, to_asset_id, fluid_type, notes, now),
+            (from_asset_id, to_asset_id, fluid_type, notes, wp_json, now),
         )
+        conn.commit()
+        return int(cur.lastrowid) if cur.lastrowid is not None else 0
+    finally:
+        conn.close()
+
+
+def apply_layout_edits(
+    asset_transforms: List[Dict[str, Any]],
+    new_connections: List[Dict[str, Any]],
+    deleted_connection_ids: List[int],
+) -> Dict[str, int]:
+    """Persist 3D X-Y moves, plan rotations, and drawn/deleted pipelines atomically."""
+    now = _now_iso()
+    moved = 0
+    added = 0
+    deleted = 0
+    conn = _open_connection()
+    try:
+        for item in asset_transforms:
+            aid = int(item["id"])
+            x_ft = float(item["x_ft"])
+            y_ft = float(item["y_ft"])
+            rot_deg = float(item["rotation_deg"]) % 360.0
+            conn.execute(
+                """
+                UPDATE assets
+                SET x_ft = ?, y_ft = ?, rotation_deg = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (round(x_ft, 2), round(y_ft, 2), round(rot_deg, 1), now, aid),
+            )
+            moved += 1
+
+        for cid in deleted_connection_ids:
+            conn.execute("DELETE FROM connections WHERE id = ?", (int(cid),))
+            deleted += 1
+
+        for nc in new_connections:
+            src_id = int(nc["from_asset_id"]) if nc.get("from_asset_id") is not None else None
+            dst_id = int(nc["to_asset_id"]) if nc.get("to_asset_id") is not None else None
+            fluid = str(nc.get("fluid_type", "Multiphase"))
+            notes = str(nc.get("notes", ""))
+            wps = nc.get("waypoints") or []
+            wp_json = json.dumps([[round(float(v), 2) for v in p[:3]] for p in wps])
+            conn.execute(
+                """
+                INSERT INTO connections (from_asset_id, to_asset_id, fluid_type, notes, waypoints_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (src_id, dst_id, fluid, notes, wp_json, now),
+            )
+            added += 1
+
         conn.commit()
     finally:
         conn.close()
+    return {"moved": moved, "added": added, "deleted": deleted}
 
 
 def delete_connection(connection_id: int) -> None:

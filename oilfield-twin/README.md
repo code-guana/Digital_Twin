@@ -24,6 +24,8 @@ oilfield-twin/
 │   └── README.md
 ├── models/                       # Pre-exported .glb vessel models & manifest.json
 ├── threejs_viewer.py             # Three.js .glb facility pad & single-vessel viewer
+├── threejs_editor_component/
+│   └── index.html                # Bidirectional edit mode (X-Y move/rotate, A→B connect, draw/delete pipes)
 ├── app.py                        # Streamlit GUI
 ├── requirements.txt
 └── .env.example

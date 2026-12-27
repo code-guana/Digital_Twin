@@ -334,7 +334,7 @@ def _render_3d_facility_view(
     scene_col, info_col = st.columns([2.4, 1.0])
 
     with scene_col:
-        threejs_viewer.render_facility_scene(
+        edit_result = threejs_viewer.render_facility_scene(
             assets=filtered_assets,
             evaluations=evaluations,
             glb_cache=glb_cache,
@@ -343,7 +343,28 @@ def _render_3d_facility_view(
             show_piping=show_piping,
             show_labels=show_labels,
             highlight_asset_id=int(sel_asset["id"]) if sel_asset is not None else None,
-            height=600,
+            height=660,
+        )
+
+        if isinstance(edit_result, dict) and edit_result.get("save_nonce"):
+            nonce = edit_result["save_nonce"]
+            if st.session_state.get("last_layout_save_nonce") != nonce:
+                summary = db_config.apply_layout_edits(
+                    asset_transforms=edit_result.get("asset_transforms", []),
+                    new_connections=edit_result.get("new_connections", []),
+                    deleted_connection_ids=edit_result.get("deleted_connection_ids", []),
+                )
+                st.session_state["last_layout_save_nonce"] = nonce
+                st.toast(
+                    f"Saved layout to DB: {summary['moved']} moved/rotated, "
+                    f"{summary['added']} pipe(s) added, {summary['deleted']} deleted."
+                )
+                st.rerun()
+
+        st.caption(
+            "**3D Toolbar:** `View` (orbit/hover) • `Move / Rotate` (left-drag vessels locked to X–Y plane, "
+            "drag cyan ring or use angle controls to rotate) • `Connect A → B` (vessel-to-vessel with optional bends) • "
+            "`Draw Pipe` (multi-point freeform lines; double-click / Enter to finish) • `Delete Pipe` • `Save to DB`"
         )
 
         if color_by in {"Realistic PBR + Status Rings", "Risk Status Tint"}:
@@ -448,8 +469,9 @@ def _render_3d_facility_view(
         p_left, p_right = st.columns([1.4, 1])
         with p_left:
             if connections:
-                cdf = pd.DataFrame(connections)[["id", "from_tag", "to_tag", "fluid_type", "notes"]]
-                st.dataframe(cdf, use_container_width=True, hide_index=True)
+                cdf = pd.DataFrame(connections)[["id", "from_tag", "to_tag", "fluid_type", "waypoints_json", "notes"]]
+                cdf["Routing"] = cdf["waypoints_json"].apply(lambda s: "Custom" if (s and s != "[]") else "Auto")
+                st.dataframe(cdf[["id", "from_tag", "to_tag", "fluid_type", "Routing", "notes"]], use_container_width=True, hide_index=True)
                 del_opts = {f"#{c['id']}: {c['from_tag']} → {c['to_tag']} ({c['fluid_type']})": int(c["id"]) for c in connections}
                 sel_del = st.selectbox("Select Connection to Delete", list(del_opts.keys()))
                 if st.button("Delete Selected Connection"):

@@ -31,6 +31,12 @@ import physics
 PROJECT_ROOT = Path(__file__).resolve().parent
 VESSELS_DIR = PROJECT_ROOT / "vessels"
 MODELS_DIR = PROJECT_ROOT / "models"
+EDITOR_COMPONENT_DIR = PROJECT_ROOT / "threejs_editor_component"
+
+_EDITOR_COMPONENT = components.declare_component(
+    "threejs_facility_editor",
+    path=str(EDITOR_COMPONENT_DIR),
+)
 
 if str(VESSELS_DIR) not in sys.path:
     sys.path.insert(0, str(VESSELS_DIR))
@@ -772,6 +778,127 @@ def build_facility_html(
 </html>"""
 
 
+def build_facility_payload(
+    assets: Sequence[Dict[str, Any]],
+    evaluations: Dict[int, tuple[physics.CorrosionResult, physics.RemainingLifeResult, Optional[tuple[float, float, str, str]]]],
+    glb_cache: Dict[str, bytes],
+    connections: Sequence[Dict[str, Any]] = (),
+    color_by: str = "Realistic PBR + Status Rings",
+    show_piping: bool = True,
+    show_labels: bool = True,
+    highlight_asset_id: Optional[int] = None,
+    height: int = 660,
+) -> Dict[str, Any]:
+    """Build JSON payload sent to the bidirectional Three.js editor component."""
+    max_cr = max(
+        (evaluations[int(a["id"])][1].governing_cr_mpy for a in assets if int(a["id"]) in evaluations),
+        default=10.0,
+    )
+    max_cr = max(10.0, max_cr)
+
+    model_b64: Dict[str, str] = {}
+    asset_payload: List[Dict[str, Any]] = []
+    visible_ids: set[int] = set()
+
+    for asset in assets:
+        aid = int(asset["id"])
+        visible_ids.add(aid)
+        model_key, params = build_asset_spec(asset)
+        sig = hashlib.md5(json.dumps([model_key, params], sort_keys=True).encode("utf-8")).hexdigest()[:12]
+        if sig not in model_b64:
+            raw = glb_cache.get(sig)
+            if raw is None:
+                raw = generate_model_glb_bytes(model_key, **params)
+                glb_cache[sig] = raw
+            model_b64[sig] = base64.b64encode(raw).decode("ascii")
+
+        corr, rl, meas = evaluations[aid]
+        x_ft = float(asset.get("x_ft", 0.0) or 0.0)
+        y_ft = float(asset.get("y_ft", 0.0) or 0.0)
+        z_ft = float(asset.get("z_ft", 0.0) or 0.0)
+        rot_deg = float(asset.get("rotation_deg", 0.0) or 0.0)
+
+        rl_str = f"{rl.remaining_life_yr:.1f} yr" if rl.remaining_life_yr is not None else "> 50 yr"
+        meas_str = f"{meas[0]:.2f} mpy" if meas is not None else "N/A"
+        alerts_txt = ", ".join(a.title for a in corr.alerts if a.severity in {"critical", "warning"}) or "None"
+
+        asset_payload.append(
+            {
+                "id": aid,
+                "sig": sig,
+                "tag": str(asset["tag"]),
+                "name": str(asset["name"]),
+                "site": str(asset["site"]),
+                "type": str(asset["equipment_type"]),
+                "material": str(asset["material"]),
+                "x": round(x_ft * FT, 3),
+                "y": round(z_ft * FT, 3),
+                "z": round(y_ft * FT, 3),
+                "x_ft": round(x_ft, 2),
+                "y_ft": round(y_ft, 2),
+                "z_ft": round(z_ft, 2),
+                "rot_deg": rot_deg,
+                "status": rl.status,
+                "ring_color": _status_tint(corr, rl, color_by, max_cr),
+                "cr_modeled": f"{corr.modeled_cr_mpy:.2f} mpy",
+                "cr_measured": meas_str,
+                "rl": rl_str,
+                "ptwc": f"{asset['pressure_psig']:.0f} psig | {asset['temp_f']:.0f} °F | WC {asset['water_cut_pct']:.0f}%",
+                "alerts": alerts_txt,
+                "selected": highlight_asset_id is not None and aid == highlight_asset_id,
+            }
+        )
+
+    pipe_payload: List[Dict[str, Any]] = []
+    for conn in connections:
+        src_id = int(conn["from_asset_id"]) if conn.get("from_asset_id") is not None else None
+        dst_id = int(conn["to_asset_id"]) if conn.get("to_asset_id") is not None else None
+        try:
+            wps = json.loads(conn.get("waypoints_json") or "[]")
+        except (TypeError, ValueError):
+            wps = []
+        # Show freeform pipes always; show asset-linked pipes when both visible or one visible with waypoints
+        if src_id is not None and dst_id is not None:
+            if src_id not in visible_ids or dst_id not in visible_ids:
+                continue
+        pipe_payload.append(
+            {
+                "id": int(conn["id"]),
+                "from_asset_id": src_id,
+                "to_asset_id": dst_id,
+                "fluid_type": str(conn.get("fluid_type", "Multiphase")),
+                "notes": str(conn.get("notes", "")),
+                "waypoints": wps if isinstance(wps, list) else [],
+            }
+        )
+
+    hash_src = json.dumps(
+        {
+            "assets": [(a["id"], a["sig"], a["x"], a["y"], a["z"], a["rot_deg"], a["ring_color"], a["selected"]) for a in asset_payload],
+            "pipes": pipe_payload,
+            "color_by": color_by,
+            "show_piping": bool(show_piping),
+            "show_labels": bool(show_labels),
+            "highlight": highlight_asset_id,
+        },
+        sort_keys=True,
+    )
+    state_hash = hashlib.md5(hash_src.encode("utf-8")).hexdigest()[:16]
+
+    return {
+        "models": model_b64,
+        "assets": asset_payload,
+        "pipes": pipe_payload,
+        "tintMode": color_by != "Realistic PBR + Status Rings",
+        "showPiping": bool(show_piping),
+        "showLabels": bool(show_labels),
+        "dimUnselected": highlight_asset_id is not None,
+        "highlightAssetId": highlight_asset_id,
+        "height": int(height),
+        "stateHash": state_hash,
+    }
+
+
 def render_facility_scene(
     assets: Sequence[Dict[str, Any]],
     evaluations: Dict[int, tuple[physics.CorrosionResult, physics.RemainingLifeResult, Optional[tuple[float, float, str, str]]]],
@@ -781,10 +908,15 @@ def render_facility_scene(
     show_piping: bool = True,
     show_labels: bool = True,
     highlight_asset_id: Optional[int] = None,
-    height: int = 620,
-) -> None:
-    """Render the interactive Three.js .glb facility pad inside Streamlit."""
-    html = build_facility_html(
+    height: int = 660,
+    key: str = "threejs_facility_editor_main",
+) -> Optional[Dict[str, Any]]:
+    """Render the interactive bidirectional Three.js editor inside Streamlit.
+
+    Returns a dict payload (`save_nonce`, `asset_transforms`, `new_connections`,
+    `deleted_connection_ids`) when the user clicks **Save to DB**, else None.
+    """
+    payload = build_facility_payload(
         assets=assets,
         evaluations=evaluations,
         glb_cache=glb_cache,
@@ -795,4 +927,4 @@ def render_facility_scene(
         highlight_asset_id=highlight_asset_id,
         height=height,
     )
-    components.html(html, height=height)
+    return _EDITOR_COMPONENT(payload=payload, default=None, key=key)

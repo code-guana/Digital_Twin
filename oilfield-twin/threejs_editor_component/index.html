@@ -1,0 +1,1124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Oilfield Facility 3D Editor</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body, #wrap {
+      margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+      background: #e8eef5; font-family: system-ui, -apple-system, Segoe UI, sans-serif;
+    }
+    #c { width: 100%; height: 100%; display: block; }
+
+    #toolbar {
+      position: absolute; top: 10px; left: 10px; right: 10px; z-index: 20;
+      display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+      pointer-events: none;
+    }
+    .group {
+      display: flex; align-items: center; gap: 4px; pointer-events: auto;
+      background: rgba(255, 255, 255, 0.92); backdrop-filter: blur(6px);
+      border: 1px solid #cbd5e1; border-radius: 8px; padding: 4px;
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12);
+    }
+    .btn {
+      border: 1px solid transparent; background: transparent; color: #0f172a;
+      padding: 5px 9px; border-radius: 6px; font-size: 12px; font-weight: 500;
+      cursor: pointer; white-space: nowrap; transition: background 0.12s;
+    }
+    .btn:hover:not(:disabled) { background: #e2e8f0; }
+    .btn:disabled { opacity: 0.42; cursor: not-allowed; }
+    .btn.active { background: #0f172a; color: #f8fafc; }
+    .btn.finish { background: #059669; color: #fff; }
+    .btn.finish:hover:not(:disabled) { background: #047857; }
+    .btn.save { background: #2563eb; color: #fff; font-weight: 600; }
+    .btn.save:hover:not(:disabled) { background: #1d4ed8; }
+    .btn.save.dirty { background: #059669; }
+    .btn.save.dirty:hover:not(:disabled) { background: #047857; }
+    .btn.danger { color: #b91c1c; }
+    .btn.danger.active { background: #b91c1c; color: #fff; }
+
+    select.ctrl, input.ctrl {
+      border: 1px solid #cbd5e1; background: #fff; color: #0f172a;
+      padding: 4px 6px; border-radius: 6px; font-size: 12px;
+    }
+    label.ctrl-lbl { font-size: 11px; color: #475569; padding-left: 4px; font-weight: 600; }
+
+    #inspector {
+      position: absolute; bottom: 42px; right: 10px; z-index: 20;
+      display: none; flex-direction: column; gap: 6px; min-width: 245px;
+      background: rgba(255, 255, 255, 0.94); backdrop-filter: blur(6px);
+      border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px 12px;
+      box-shadow: 0 4px 14px rgba(15, 23, 42, 0.16); font-size: 12px; color: #0f172a;
+    }
+    #inspector .row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    #inspector .title { font-weight: 700; font-size: 13px; }
+    #inspector .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; color: #334155; }
+
+    #statusHint {
+      position: absolute; bottom: 10px; left: 10px; z-index: 15;
+      background: rgba(255, 255, 255, 0.9); color: #1e293b; font-size: 11.5px;
+      padding: 5px 10px; border-radius: 6px; border: 1px solid #cbd5e1;
+      max-width: calc(100% - 280px);
+      box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
+    }
+
+    #tooltip {
+      position: absolute; display: none; pointer-events: none; z-index: 30;
+      background: rgba(15, 23, 42, 0.92); color: #f8fafc; padding: 9px 11px;
+      border-radius: 8px; font-size: 12px; line-height: 1.45; max-width: 300px;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+    }
+
+    .tag-label {
+      position: absolute; transform: translate(-50%, -100%); pointer-events: none; z-index: 5;
+      background: rgba(255, 255, 255, 0.92); color: #0f172a; font-size: 11px; font-weight: 600;
+      padding: 2px 6px; border-radius: 4px; border: 1px solid #cbd5e1; white-space: nowrap;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.15);
+    }
+    .tag-label.selected {
+      background: #0f172a; color: #f8fafc; border-color: #0f172a;
+      transform: translate(-50%, -105%) scale(1.08);
+    }
+    .tag-label.source {
+      background: #059669; color: #fff; border-color: #047857;
+    }
+
+    #loading {
+      position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+      background: rgba(232, 238, 245, 0.85); color: #0f172a; font-size: 14px; font-weight: 600; z-index: 40;
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="wrap">
+    <div id="toolbar">
+      <div class="group">
+        <button class="btn active" data-mode="view" title="Orbit, zoom, and hover vessels for telemetry">View</button>
+        <button class="btn" data-mode="move" title="Drag vessels locked to the X-Y ground plane and rotate around vertical axis">Move / Rotate</button>
+        <button class="btn" data-mode="connect" title="Click vessel A, optional bends, then vessel B to connect a pipeline">Connect A → B</button>
+        <button class="btn" data-mode="draw" title="Click ground points to draw a custom multi-segment pipeline">Draw Pipe</button>
+        <button class="btn danger" data-mode="delete_pipe" title="Click any pipeline to remove it">Delete Pipe</button>
+      </div>
+      <div class="group">
+        <label class="ctrl-lbl" for="streamSel">Pipe:</label>
+        <select class="ctrl" id="streamSel">
+          <option value="Multiphase">Multiphase</option>
+          <option value="Crude Oil">Crude Oil</option>
+          <option value="Produced Water">Produced Water</option>
+          <option value="Wet Gas">Wet Gas</option>
+        </select>
+        <label class="ctrl-lbl" for="snapSel">Snap:</label>
+        <select class="ctrl" id="snapSel">
+          <option value="1" selected>1 ft</option>
+          <option value="2">2 ft</option>
+          <option value="5">5 ft</option>
+          <option value="0">Off</option>
+        </select>
+      </div>
+      <div class="group">
+        <button class="btn finish" id="finishPipeBtn" style="display:none;">Finish Pipe</button>
+        <button class="btn" id="cancelPipeBtn" style="display:none;">Cancel</button>
+        <button class="btn" id="undoBtn" disabled>Undo</button>
+        <button class="btn" id="resetCamBtn">Reset Cam</button>
+        <button class="btn save" id="saveBtn" disabled>Save to DB</button>
+      </div>
+    </div>
+
+    <div id="inspector">
+      <div class="row"><span class="title" id="inspTag">—</span><span class="mono" id="inspType">—</span></div>
+      <div class="row"><span class="mono" id="inspXY">X: 0.0 ft  Y: 0.0 ft</span></div>
+      <div class="row">
+        <label class="ctrl-lbl" style="padding:0;" for="inspRot">Rotation (°):</label>
+        <input class="ctrl" id="inspRot" type="number" step="5" style="width:72px;" />
+      </div>
+      <div class="row">
+        <button class="btn" id="rotMinusBtn" style="border:1px solid #cbd5e1;flex:1;">-15°</button>
+        <button class="btn" id="rotPlusBtn" style="border:1px solid #cbd5e1;flex:1;">+15°</button>
+        <button class="btn" id="rot90Btn" style="border:1px solid #cbd5e1;flex:1;">+90°</button>
+      </div>
+    </div>
+
+    <div id="tooltip"></div>
+    <div id="labels"></div>
+    <div id="statusHint">View mode • Drag to orbit, scroll to zoom, hover any vessel for live telemetry.</div>
+    <div id="loading">Loading 3D facility models…</div>
+    <canvas id="c"></canvas>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+    const FT = 0.3048;
+    const DEFAULT_PIPE_Z_FT = 2.5; // Height above grade for drawn lines
+    const STREAM_COLORS = {
+      'Multiphase': '#64748B',
+      'Crude Oil': '#1F5F3B',
+      'Produced Water': '#1D6FA5',
+      'Wet Gas': '#CA9A1B',
+    };
+
+    // ---- Streamlit component protocol (zero-build) -----------------------
+    function sendToStreamlit(type, data) {
+      window.parent.postMessage({ isStreamlitMessage: true, type, ...data }, '*');
+    }
+    function setFrameHeight(h) {
+      sendToStreamlit('streamlit:setFrameHeight', { height: h });
+    }
+    function emitValue(val) {
+      sendToStreamlit('streamlit:setComponentValue', { value: val });
+    }
+
+    // ---- DOM handles -----------------------------------------------------
+    const canvas = document.getElementById('c');
+    const tooltip = document.getElementById('tooltip');
+    const labelsDiv = document.getElementById('labels');
+    const statusHint = document.getElementById('statusHint');
+    const loadingEl = document.getElementById('loading');
+    const streamSel = document.getElementById('streamSel');
+    const snapSel = document.getElementById('snapSel');
+    const finishPipeBtn = document.getElementById('finishPipeBtn');
+    const cancelPipeBtn = document.getElementById('cancelPipeBtn');
+    const undoBtn = document.getElementById('undoBtn');
+    const resetCamBtn = document.getElementById('resetCamBtn');
+    const saveBtn = document.getElementById('saveBtn');
+    const inspector = document.getElementById('inspector');
+    const inspTag = document.getElementById('inspTag');
+    const inspType = document.getElementById('inspType');
+    const inspXY = document.getElementById('inspXY');
+    const inspRot = document.getElementById('inspRot');
+
+    // ---- Three.js core ---------------------------------------------------
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0xe8eef5);
+    scene.fog = new THREE.Fog(0xe8eef5, 110, 320);
+
+    const camera = new THREE.PerspectiveCamera(40, 1, 0.2, 600);
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.06;
+
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x94a3b8, 1.15));
+    const sun = new THREE.DirectionalLight(0xffffff, 1.55);
+    sun.position.set(45, 70, 50);
+    scene.add(sun);
+    const fill = new THREE.DirectionalLight(0xdbeafe, 0.45);
+    fill.position.set(-40, 25, -35);
+    scene.add(fill);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.maxPolarAngle = Math.PI * 0.495;
+
+    const worldGroup = new THREE.Group();
+    const pipeGroup = new THREE.Group();
+    const gizmoGroup = new THREE.Group();
+    const previewGroup = new THREE.Group();
+    scene.add(worldGroup, pipeGroup, gizmoGroup, previewGroup);
+
+    const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    const pipeDrawPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -(DEFAULT_PIPE_Z_FT * FT));
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+
+    // ---- State -----------------------------------------------------------
+    let lastStateHash = null;
+    let currentData = null;
+    let currentMode = 'view';
+    let assetsMap = new Map(); // id -> { data, group, ring, labelEl, boxSize, centerOffset, baseX, baseZ, baseRot, curX, curZ, curRot }
+    let pickableAssetMeshes = [];
+    let pipesList = []; // { key, dbId|null, fromId|null, toId|null, fluidType, notes, waypointsFt, mesh, isNew }
+    let deletedDbPipeIds = new Set();
+    let dirtyAssetIds = new Set();
+    let undoStack = [];
+    let tempPipeCounter = 1;
+
+    let selectedId = null;
+    let dragState = null; // { type: 'move'|'rotate', asset, offsetX, offsetZ, startX, startZ, startRot, startAngle }
+    let rotRingMesh = null;
+    let headingArrow = null;
+
+    let connectSourceId = null;
+    let draftPointsFt = []; // [[x_ft, y_ft, z_ft], ...]
+    let hoverCursorPt = null; // THREE.Vector3 on ground/pipe plane
+    let hoveredPipe = null;
+
+    let initialCamPos = new THREE.Vector3(35, 25, 45);
+    let initialCamTarget = new THREE.Vector3(18, 2, 8);
+    let frameHeight = 650;
+
+    function resizeRenderer() {
+      const w = canvas.parentElement.clientWidth || 800;
+      const h = canvas.parentElement.clientHeight || frameHeight;
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h, false);
+    }
+
+    function snapFt(val) {
+      const step = parseFloat(snapSel.value);
+      if (!step || step <= 0) return Math.round(val * 10) / 10;
+      return Math.round(val / step) * step;
+    }
+
+    function updateDirtyUI() {
+      const newCount = pipesList.filter(p => p.isNew).length;
+      const total = dirtyAssetIds.size + newCount + deletedDbPipeIds.size;
+      saveBtn.disabled = total === 0;
+      saveBtn.classList.toggle('dirty', total > 0);
+      saveBtn.textContent = total > 0 ? `Save to DB (${total})` : 'Save to DB';
+      undoBtn.disabled = undoStack.length === 0;
+    }
+
+    function updateStatusHint() {
+      const hints = {
+        view: 'View mode • Drag to orbit, scroll to zoom, hover any vessel for live telemetry.',
+        move: 'Move / Rotate mode • Left-drag a vessel on the X–Y plane (elevation locked), or drag the cyan ring to rotate. Right-drag to orbit.',
+        connect: connectSourceId === null
+          ? 'Connect A → B • Left-click Point A (source vessel).'
+          : `Connect A → B • Source: ${assetsMap.get(connectSourceId)?.data.tag || '?'} — click ground for optional bends, or click Point B (destination vessel).`,
+        draw: draftPointsFt.length === 0
+          ? 'Draw Pipe • Left-click on the pad (or near a vessel) to place the first vertex. Right-drag to orbit.'
+          : `Draw Pipe • ${draftPointsFt.length} point(s) placed — click to add bends, double-click or press Finish Pipe / Enter to complete, Esc to cancel.`,
+        delete_pipe: 'Delete Pipe • Hover a pipeline to highlight it red, then left-click to delete.',
+      };
+      statusHint.textContent = hints[currentMode] || '';
+      const activeDraft = (currentMode === 'draw' && draftPointsFt.length >= 2) || (currentMode === 'connect' && connectSourceId !== null);
+      finishPipeBtn.style.display = (currentMode === 'draw' && draftPointsFt.length >= 2) ? 'inline-block' : 'none';
+      cancelPipeBtn.style.display = activeDraft ? 'inline-block' : 'none';
+    }
+
+    function clearDraft() {
+      connectSourceId = null;
+      draftPointsFt = [];
+      hoverCursorPt = null;
+      rebuildPreview();
+      refreshLabelClasses();
+      updateStatusHint();
+    }
+
+    function setMode(mode) {
+      currentMode = mode;
+      clearDraft();
+      dragState = null;
+      controls.enabled = true;
+      tooltip.style.display = 'none';
+      document.querySelectorAll('#toolbar .btn[data-mode]').forEach(b => {
+        b.classList.toggle('active', b.dataset.mode === mode);
+      });
+      if (mode !== 'move') {
+        clearGizmo();
+        inspector.style.display = 'none';
+      } else if (selectedId !== null && assetsMap.has(selectedId)) {
+        attachGizmo(selectedId);
+        updateInspector();
+      }
+      refreshPipeColors();
+      updateStatusHint();
+    }
+
+    function refreshLabelClasses() {
+      assetsMap.forEach((entry, id) => {
+        if (!entry.labelEl) return;
+        entry.labelEl.classList.toggle('selected', id === selectedId);
+        entry.labelEl.classList.toggle('source', id === connectSourceId);
+      });
+    }
+
+    function clearGizmo() {
+      while (gizmoGroup.children.length) gizmoGroup.remove(gizmoGroup.children[0]);
+      rotRingMesh = null;
+      headingArrow = null;
+    }
+
+    function attachGizmo(assetId) {
+      clearGizmo();
+      const entry = assetsMap.get(assetId);
+      if (!entry) return;
+      const rad = Math.max(entry.boxSize.x, entry.boxSize.z) * 0.62 + 0.85;
+      const ringGeo = new THREE.TorusGeometry(rad, 0.14, 10, 64);
+      ringGeo.rotateX(Math.PI / 2);
+      const ringMat = new THREE.MeshBasicMaterial({ color: 0x06b6d4, transparent: true, opacity: 0.9 });
+      rotRingMesh = new THREE.Mesh(ringGeo, ringMat);
+      rotRingMesh.position.set(entry.curX, entry.data.y + 0.18, entry.curZ);
+      rotRingMesh.userData.isRotRing = true;
+      gizmoGroup.add(rotRingMesh);
+
+      const arrowDir = new THREE.Vector3(Math.sin(THREE.MathUtils.degToRad(entry.curRot)), 0, Math.cos(THREE.MathUtils.degToRad(entry.curRot)));
+      headingArrow = new THREE.ArrowHelper(
+        arrowDir,
+        new THREE.Vector3(entry.curX, entry.data.y + 0.22, entry.curZ),
+        rad + 0.9,
+        0x0891b2,
+        0.75,
+        0.45
+      );
+      gizmoGroup.add(headingArrow);
+    }
+
+    function syncGizmoPos(entry) {
+      if (!rotRingMesh || !headingArrow) return;
+      rotRingMesh.position.set(entry.curX, entry.data.y + 0.18, entry.curZ);
+      headingArrow.position.set(entry.curX, entry.data.y + 0.22, entry.curZ);
+      const radAngle = THREE.MathUtils.degToRad(entry.curRot);
+      headingArrow.setDirection(new THREE.Vector3(Math.sin(radAngle), 0, Math.cos(radAngle)));
+    }
+
+    function updateInspector() {
+      if (currentMode !== 'move' || selectedId === null || !assetsMap.has(selectedId)) {
+        inspector.style.display = 'none';
+        return;
+      }
+      const entry = assetsMap.get(selectedId);
+      const xFt = (entry.curX / FT).toFixed(1);
+      const yFt = (entry.curZ / FT).toFixed(1);
+      const rot = ((entry.curRot % 360) + 360) % 360;
+      inspTag.textContent = entry.data.tag;
+      inspType.textContent = entry.data.type;
+      inspXY.textContent = `X: ${xFt} ft  •  Y: ${yFt} ft  •  Z: ${entry.data.z_ft.toFixed(1)} ft (locked)`;
+      inspRot.value = Math.round(rot);
+      inspector.style.display = 'flex';
+    }
+
+    function markAssetDirty(entry) {
+      const moved = Math.abs(entry.curX - entry.baseX) > 0.005 || Math.abs(entry.curZ - entry.baseZ) > 0.005;
+      const rotated = Math.abs((((entry.curRot - entry.baseRot) % 360) + 540) % 360 - 180) > 0.1;
+      if (moved || rotated) dirtyAssetIds.add(entry.data.id);
+      else dirtyAssetIds.delete(entry.data.id);
+      updateDirtyUI();
+    }
+
+    function applyAssetTransform(entry, newX, newZ, newRotDeg) {
+      entry.curX = newX;
+      entry.curZ = newZ;
+      entry.curRot = ((newRotDeg % 360) + 360) % 360;
+      entry.group.position.set(entry.curX, entry.data.y, entry.curZ);
+      entry.group.rotation.y = THREE.MathUtils.degToRad(entry.curRot);
+      const deltaRad = THREE.MathUtils.degToRad(entry.curRot - entry.baseRot);
+      const c = Math.cos(deltaRad), s = Math.sin(deltaRad);
+      const rox = entry.centerOffset.x * c + entry.centerOffset.z * s;
+      const roz = -entry.centerOffset.x * s + entry.centerOffset.z * c;
+      entry.ring.position.set(entry.curX + rox, entry.data.y + 0.02, entry.curZ + roz);
+      if (entry.labelPos) {
+        entry.labelPos.set(entry.curX + rox, entry.boxMaxY + 0.75, entry.curZ + roz);
+      }
+      syncGizmoPos(entry);
+      rebuildConnectedPipes(entry.data.id);
+      markAssetDirty(entry);
+      if (selectedId === entry.data.id) updateInspector();
+    }
+
+    // ---- Pipeline geometry builders --------------------------------------
+    function buildPipeCurve(pipe) {
+      const pts = [];
+      if (pipe.waypointsFt && pipe.waypointsFt.length >= 2) {
+        pipe.waypointsFt.forEach((wp, idx) => {
+          let x = wp[0] * FT;
+          let z = wp[1] * FT;
+          let y = (wp[2] !== undefined ? wp[2] : DEFAULT_PIPE_Z_FT) * FT;
+          if (idx === 0 && pipe.fromId !== null && assetsMap.has(pipe.fromId)) {
+            const e = assetsMap.get(pipe.fromId);
+            x = e.curX; z = e.curZ; y = e.data.y + 0.72;
+          } else if (idx === pipe.waypointsFt.length - 1 && pipe.toId !== null && assetsMap.has(pipe.toId)) {
+            const e = assetsMap.get(pipe.toId);
+            x = e.curX; z = e.curZ; y = e.data.y + 0.72;
+          }
+          pts.push(new THREE.Vector3(x, y, z));
+        });
+      } else if (pipe.fromId !== null && pipe.toId !== null && assetsMap.has(pipe.fromId) && assetsMap.has(pipe.toId)) {
+        const s = assetsMap.get(pipe.fromId);
+        const d = assetsMap.get(pipe.toId);
+        const sy = s.data.y + 0.72;
+        const dy = d.data.y + 0.72;
+        const pipeY = Math.max(sy, dy) + 0.25;
+        const midX = (s.curX + d.curX) / 2;
+        pts.push(
+          new THREE.Vector3(s.curX, sy, s.curZ),
+          new THREE.Vector3(s.curX, pipeY, s.curZ),
+          new THREE.Vector3(midX, pipeY, s.curZ),
+          new THREE.Vector3(midX, pipeY, d.curZ),
+          new THREE.Vector3(d.curX, pipeY, d.curZ),
+          new THREE.Vector3(d.curX, dy, d.curZ),
+        );
+      }
+      const curve = new THREE.CurvePath();
+      for (let i = 0; i < pts.length - 1; i++) {
+        if (pts[i].distanceTo(pts[i + 1]) > 0.02) {
+          curve.add(new THREE.LineCurve3(pts[i], pts[i + 1]));
+        }
+      }
+      return curve;
+    }
+
+    function createPipeMesh(pipe) {
+      const curve = buildPipeCurve(pipe);
+      if (curve.curves.length === 0) return null;
+      const color = STREAM_COLORS[pipe.fluidType] || '#64748B';
+      const geo = new THREE.TubeGeometry(curve, Math.max(12, curve.curves.length * 4), 0.13, 8, false);
+      const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.42, metalness: 0.35 });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.userData.pipeKey = pipe.key;
+      return mesh;
+    }
+
+    function rebuildSinglePipe(pipe) {
+      if (pipe.mesh) {
+        pipeGroup.remove(pipe.mesh);
+        pipe.mesh.geometry.dispose();
+        pipe.mesh.material.dispose();
+        pipe.mesh = null;
+      }
+      const show = currentData ? currentData.showPiping : true;
+      if (!show) return;
+      const mesh = createPipeMesh(pipe);
+      if (mesh) {
+        pipe.mesh = mesh;
+        pipeGroup.add(mesh);
+      }
+    }
+
+    function rebuildConnectedPipes(assetId) {
+      pipesList.forEach(p => {
+        if (p.fromId === assetId || p.toId === assetId) rebuildSinglePipe(p);
+      });
+    }
+
+    function refreshPipeColors() {
+      pipesList.forEach(p => {
+        if (!p.mesh) return;
+        if (hoveredPipe === p && currentMode === 'delete_pipe') {
+          p.mesh.material.color.set('#ef4444');
+          p.mesh.material.emissive.set('#7f1d1d');
+        } else {
+          p.mesh.material.color.set(STREAM_COLORS[p.fluidType] || '#64748B');
+          p.mesh.material.emissive.set('#000000');
+        }
+      });
+    }
+
+    function rebuildPreview() {
+      while (previewGroup.children.length) {
+        const ch = previewGroup.children[0];
+        if (ch.geometry) ch.geometry.dispose();
+        if (ch.material) ch.material.dispose();
+        previewGroup.remove(ch);
+      }
+      const color = STREAM_COLORS[streamSel.value] || '#2563eb';
+      const pts = [];
+      if (currentMode === 'connect' && connectSourceId !== null && assetsMap.has(connectSourceId)) {
+        const s = assetsMap.get(connectSourceId);
+        pts.push(new THREE.Vector3(s.curX, s.data.y + 0.85, s.curZ));
+      }
+      draftPointsFt.forEach(wp => {
+        pts.push(new THREE.Vector3(wp[0] * FT, wp[2] * FT, wp[1] * FT));
+      });
+      if (hoverCursorPt && (currentMode === 'draw' || (currentMode === 'connect' && connectSourceId !== null))) {
+        pts.push(new THREE.Vector3(hoverCursorPt.x, DEFAULT_PIPE_Z_FT * FT, hoverCursorPt.z));
+      }
+      if (pts.length >= 2) {
+        const curve = new THREE.CurvePath();
+        for (let i = 0; i < pts.length - 1; i++) {
+          if (pts[i].distanceTo(pts[i + 1]) > 0.05) curve.add(new THREE.LineCurve3(pts[i], pts[i + 1]));
+        }
+        if (curve.curves.length > 0) {
+          const tube = new THREE.Mesh(
+            new THREE.TubeGeometry(curve, Math.max(8, curve.curves.length * 4), 0.14, 8, false),
+            new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.72 })
+          );
+          previewGroup.add(tube);
+        }
+      }
+      pts.slice(0, hoverCursorPt ? pts.length - 1 : pts.length).forEach(pt => {
+        const node = new THREE.Mesh(
+          new THREE.SphereGeometry(0.24, 14, 14),
+          new THREE.MeshBasicMaterial({ color })
+        );
+        node.position.copy(pt);
+        previewGroup.add(node);
+      });
+    }
+
+    function commitDraftPipe(destAssetId = null) {
+      let srcId = null;
+      let dstId = destAssetId;
+      let waypointsFt = draftPointsFt.slice();
+
+      if (currentMode === 'connect') {
+        srcId = connectSourceId;
+        if (srcId === null || dstId === null || srcId === dstId) {
+          clearDraft();
+          return;
+        }
+        if (waypointsFt.length > 0) {
+          const s = assetsMap.get(srcId);
+          const d = assetsMap.get(dstId);
+          waypointsFt = [
+            [round2(s.curX / FT), round2(s.curZ / FT), round2((s.data.z_ft || 0) + DEFAULT_PIPE_Z_FT)],
+            ...waypointsFt,
+            [round2(d.curX / FT), round2(d.curZ / FT), round2((d.data.z_ft || 0) + DEFAULT_PIPE_Z_FT)],
+          ];
+        }
+      } else if (currentMode === 'draw') {
+        if (waypointsFt.length < 2) return;
+        // Auto-attach endpoints if close to a vessel center
+        const first = findNearbyAssetId(waypointsFt[0][0], waypointsFt[0][1], 6.5);
+        const last = findNearbyAssetId(waypointsFt[waypointsFt.length - 1][0], waypointsFt[waypointsFt.length - 1][1], 6.5);
+        if (first !== null) srcId = first;
+        if (last !== null && last !== srcId) dstId = last;
+      }
+
+      const key = `new_${tempPipeCounter++}`;
+      const newPipe = {
+        key,
+        dbId: null,
+        fromId: srcId,
+        toId: dstId,
+        fluidType: streamSel.value,
+        notes: currentMode === 'connect' ? 'Connected in 3D editor' : 'Drawn in 3D editor',
+        waypointsFt,
+        mesh: null,
+        isNew: true,
+      };
+      pipesList.push(newPipe);
+      rebuildSinglePipe(newPipe);
+      undoStack.push({ type: 'add_pipe', pipeKey: key });
+      clearDraft();
+      updateDirtyUI();
+    }
+
+    function round2(v) { return Math.round(v * 100) / 100; }
+
+    function findNearbyAssetId(xFt, yFt, maxDistFt) {
+      let bestId = null;
+      let bestD = maxDistFt;
+      assetsMap.forEach((entry, id) => {
+        const d = Math.hypot((entry.curX / FT) - xFt, (entry.curZ / FT) - yFt);
+        if (d < bestD) { bestD = d; bestId = id; }
+      });
+      return bestId;
+    }
+
+    // ---- Pointer helpers -------------------------------------------------
+    function setPointer(ev) {
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+    }
+
+    function hitAsset(ev) {
+      setPointer(ev);
+      const hits = raycaster.intersectObjects(pickableAssetMeshes, false);
+      return hits.length > 0 ? hits[0].object.userData.assetId : null;
+    }
+
+    function hitPipe(ev) {
+      setPointer(ev);
+      const meshes = pipesList.map(p => p.mesh).filter(Boolean);
+      const hits = raycaster.intersectObjects(meshes, false);
+      if (hits.length === 0) return null;
+      const key = hits[0].object.userData.pipeKey;
+      return pipesList.find(p => p.key === key) || null;
+    }
+
+    function intersectPlane(ev, plane) {
+      setPointer(ev);
+      const pt = new THREE.Vector3();
+      return raycaster.ray.intersectPlane(plane, pt);
+    }
+
+    // ---- Event handlers --------------------------------------------------
+    canvas.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0) return; // Right/middle drag always orbits!
+      if (!currentData) return;
+
+      if (currentMode === 'move') {
+        setPointer(ev);
+        if (rotRingMesh) {
+          const rh = raycaster.intersectObject(rotRingMesh, false);
+          if (rh.length > 0 && selectedId !== null && assetsMap.has(selectedId)) {
+            const entry = assetsMap.get(selectedId);
+            const gPt = intersectPlane(ev, new THREE.Plane(new THREE.Vector3(0, 1, 0), -entry.data.y));
+            if (gPt) {
+              dragState = {
+                type: 'rotate',
+                asset: entry,
+                startX: entry.curX,
+                startZ: entry.curZ,
+                startRot: entry.curRot,
+                startAngle: Math.atan2(gPt.x - entry.curX, gPt.z - entry.curZ),
+              };
+              controls.enabled = false;
+              return;
+            }
+          }
+        }
+        const aid = hitAsset(ev);
+        if (aid !== null && assetsMap.has(aid)) {
+          selectedId = aid;
+          const entry = assetsMap.get(aid);
+          attachGizmo(aid);
+          refreshLabelClasses();
+          updateInspector();
+          const gPt = intersectPlane(ev, new THREE.Plane(new THREE.Vector3(0, 1, 0), -entry.data.y));
+          if (gPt) {
+            dragState = {
+              type: 'move',
+              asset: entry,
+              offsetX: entry.curX - gPt.x,
+              offsetZ: entry.curZ - gPt.z,
+              startX: entry.curX,
+              startZ: entry.curZ,
+              startRot: entry.curRot,
+            };
+            controls.enabled = false;
+          }
+        }
+      } else if (currentMode === 'connect') {
+        const aid = hitAsset(ev);
+        if (aid !== null) {
+          if (connectSourceId === null) {
+            connectSourceId = aid;
+            draftPointsFt = [];
+            refreshLabelClasses();
+            rebuildPreview();
+            updateStatusHint();
+          } else if (aid !== connectSourceId) {
+            commitDraftPipe(aid);
+          }
+        } else if (connectSourceId !== null) {
+          const pt = intersectPlane(ev, pipeDrawPlane);
+          if (pt) {
+            draftPointsFt.push([snapFt(pt.x / FT), snapFt(pt.z / FT), DEFAULT_PIPE_Z_FT]);
+            rebuildPreview();
+            updateStatusHint();
+          }
+        }
+      } else if (currentMode === 'draw') {
+        const aid = hitAsset(ev);
+        if (aid !== null && assetsMap.has(aid)) {
+          const e = assetsMap.get(aid);
+          draftPointsFt.push([round2(e.curX / FT), round2(e.curZ / FT), round2((e.data.z_ft || 0) + DEFAULT_PIPE_Z_FT)]);
+        } else {
+          const pt = intersectPlane(ev, pipeDrawPlane);
+          if (pt) {
+            draftPointsFt.push([snapFt(pt.x / FT), snapFt(pt.z / FT), DEFAULT_PIPE_Z_FT]);
+          }
+        }
+        rebuildPreview();
+        updateStatusHint();
+      } else if (currentMode === 'delete_pipe') {
+        const p = hitPipe(ev);
+        if (p) {
+          if (p.mesh) {
+            pipeGroup.remove(p.mesh);
+            p.mesh.geometry.dispose();
+            p.mesh.material.dispose();
+          }
+          pipesList = pipesList.filter(x => x.key !== p.key);
+          if (!p.isNew && p.dbId !== null) deletedDbPipeIds.add(p.dbId);
+          undoStack.push({ type: 'del_pipe', pipe: { ...p, mesh: null } });
+          hoveredPipe = null;
+          updateDirtyUI();
+        }
+      }
+    });
+
+    canvas.addEventListener('pointermove', (ev) => {
+      if (!currentData) return;
+
+      if (dragState) {
+        const entry = dragState.asset;
+        const gPt = intersectPlane(ev, new THREE.Plane(new THREE.Vector3(0, 1, 0), -entry.data.y));
+        if (!gPt) return;
+        if (dragState.type === 'move') {
+          const nxFt = snapFt((gPt.x + dragState.offsetX) / FT);
+          const nzFt = snapFt((gPt.z + dragState.offsetZ) / FT);
+          applyAssetTransform(entry, nxFt * FT, nzFt * FT, entry.curRot);
+        } else if (dragState.type === 'rotate') {
+          const curAng = Math.atan2(gPt.x - entry.curX, gPt.z - entry.curZ);
+          const deltaDeg = THREE.MathUtils.radToDeg(curAng - dragState.startAngle);
+          const rawRot = dragState.startRot + deltaDeg;
+          const snapped = (parseFloat(snapSel.value) > 0) ? Math.round(rawRot / 5) * 5 : rawRot;
+          applyAssetTransform(entry, entry.curX, entry.curZ, snapped);
+        }
+        return;
+      }
+
+      if (currentMode === 'view') {
+        const aid = hitAsset(ev);
+        if (aid !== null && assetsMap.has(aid)) {
+          const a = assetsMap.get(aid).data;
+          const rect = renderer.domElement.getBoundingClientRect();
+          tooltip.style.display = 'block';
+          tooltip.style.left = Math.min(rect.width - 305, ev.clientX - rect.left + 14) + 'px';
+          tooltip.style.top = Math.max(48, ev.clientY - rect.top + 14) + 'px';
+          tooltip.innerHTML =
+            `<b>${a.tag} — ${a.name}</b><br>` +
+            `${a.site} • ${a.type} (${a.material})<br>` +
+            `Status: <span style="color:${a.ring_color};font-weight:700">${a.status}</span> • RL: ${a.rl}<br>` +
+            `Modeled CR: ${a.cr_modeled} | Meas: ${a.cr_measured}<br>` +
+            `${a.ptwc}<br>` +
+            `<span style="color:#fcd34d">Alerts: ${a.alerts}</span>`;
+        } else {
+          tooltip.style.display = 'none';
+        }
+      } else if (currentMode === 'draw' || (currentMode === 'connect' && connectSourceId !== null)) {
+        const pt = intersectPlane(ev, pipeDrawPlane);
+        if (pt) {
+          hoverCursorPt = new THREE.Vector3(snapFt(pt.x / FT) * FT, pt.y, snapFt(pt.z / FT) * FT);
+          rebuildPreview();
+        }
+      } else if (currentMode === 'delete_pipe') {
+        const p = hitPipe(ev);
+        if (p !== hoveredPipe) {
+          hoveredPipe = p;
+          refreshPipeColors();
+          canvas.style.cursor = p ? 'pointer' : 'crosshair';
+        }
+      }
+    });
+
+    window.addEventListener('pointerup', () => {
+      if (!dragState) return;
+      const e = dragState.asset;
+      const changed = Math.abs(e.curX - dragState.startX) > 0.005 || Math.abs(e.curZ - dragState.startZ) > 0.005 || Math.abs(e.curRot - dragState.startRot) > 0.1;
+      if (changed) {
+        undoStack.push({
+          type: 'transform',
+          id: e.data.id,
+          prevX: dragState.startX,
+          prevZ: dragState.startZ,
+          prevRot: dragState.startRot,
+        });
+        updateDirtyUI();
+      }
+      dragState = null;
+      controls.enabled = true;
+    });
+
+    canvas.addEventListener('dblclick', () => {
+      if (currentMode === 'draw' && draftPointsFt.length >= 2) {
+        // Deduplicate last point added by second click of dblclick
+        const n = draftPointsFt.length;
+        if (n >= 3 && Math.hypot(draftPointsFt[n - 1][0] - draftPointsFt[n - 2][0], draftPointsFt[n - 1][1] - draftPointsFt[n - 2][1]) < 0.5) {
+          draftPointsFt.pop();
+        }
+        commitDraftPipe(null);
+      }
+    });
+
+    window.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape') {
+        if (draftPointsFt.length > 0 || connectSourceId !== null) clearDraft();
+      } else if (ev.key === 'Enter' && currentMode === 'draw' && draftPointsFt.length >= 2) {
+        commitDraftPipe(null);
+      }
+    });
+
+    // ---- Toolbar wiring --------------------------------------------------
+    document.querySelectorAll('#toolbar .btn[data-mode]').forEach(btn => {
+      btn.addEventListener('click', () => setMode(btn.dataset.mode));
+    });
+    streamSel.addEventListener('change', () => rebuildPreview());
+    finishPipeBtn.addEventListener('click', () => commitDraftPipe(null));
+    cancelPipeBtn.addEventListener('click', () => clearDraft());
+    resetCamBtn.addEventListener('click', () => {
+      camera.position.copy(initialCamPos);
+      controls.target.copy(initialCamTarget);
+      controls.update();
+    });
+
+    function rotateSelected(deltaDeg) {
+      if (selectedId === null || !assetsMap.has(selectedId)) return;
+      const e = assetsMap.get(selectedId);
+      undoStack.push({ type: 'transform', id: e.data.id, prevX: e.curX, prevZ: e.curZ, prevRot: e.curRot });
+      applyAssetTransform(e, e.curX, e.curZ, e.curRot + deltaDeg);
+    }
+    document.getElementById('rotMinusBtn').addEventListener('click', () => rotateSelected(-15));
+    document.getElementById('rotPlusBtn').addEventListener('click', () => rotateSelected(15));
+    document.getElementById('rot90Btn').addEventListener('click', () => rotateSelected(90));
+    inspRot.addEventListener('change', () => {
+      if (selectedId === null || !assetsMap.has(selectedId)) return;
+      const e = assetsMap.get(selectedId);
+      const val = parseFloat(inspRot.value);
+      if (Number.isFinite(val)) {
+        undoStack.push({ type: 'transform', id: e.data.id, prevX: e.curX, prevZ: e.curZ, prevRot: e.curRot });
+        applyAssetTransform(e, e.curX, e.curZ, val);
+      }
+    });
+
+    undoBtn.addEventListener('click', () => {
+      const act = undoStack.pop();
+      if (!act) return;
+      if (act.type === 'transform' && assetsMap.has(act.id)) {
+        const e = assetsMap.get(act.id);
+        applyAssetTransform(e, act.prevX, act.prevZ, act.prevRot);
+      } else if (act.type === 'add_pipe') {
+        const p = pipesList.find(x => x.key === act.pipeKey);
+        if (p) {
+          if (p.mesh) { pipeGroup.remove(p.mesh); p.mesh.geometry.dispose(); p.mesh.material.dispose(); }
+          pipesList = pipesList.filter(x => x.key !== act.pipeKey);
+        }
+      } else if (act.type === 'del_pipe') {
+        const restored = { ...act.pipe, mesh: null };
+        pipesList.push(restored);
+        if (!restored.isNew && restored.dbId !== null) deletedDbPipeIds.delete(restored.dbId);
+        rebuildSinglePipe(restored);
+      }
+      updateDirtyUI();
+    });
+
+    saveBtn.addEventListener('click', () => {
+      const assetTransforms = [];
+      dirtyAssetIds.forEach(id => {
+        const e = assetsMap.get(id);
+        if (!e) return;
+        assetTransforms.push({
+          id,
+          x_ft: round2(e.curX / FT),
+          y_ft: round2(e.curZ / FT),
+          rotation_deg: Math.round((((e.curRot % 360) + 360) % 360) * 10) / 10,
+        });
+      });
+      const newConnections = pipesList.filter(p => p.isNew).map(p => ({
+        from_asset_id: p.fromId,
+        to_asset_id: p.toId,
+        fluid_type: p.fluidType,
+        notes: p.notes || '',
+        waypoints: p.waypointsFt || [],
+      }));
+      const payload = {
+        save_nonce: Date.now(),
+        asset_transforms: assetTransforms,
+        new_connections: newConnections,
+        deleted_connection_ids: Array.from(deletedDbPipeIds),
+      };
+      emitValue(payload);
+    });
+
+    // ---- Scene loader ----------------------------------------------------
+    const loader = new GLTFLoader();
+    const parseGlb = (b64) => new Promise((resolve, reject) => {
+      const bin = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+      loader.parse(bin.buffer, '', (gltf) => resolve(gltf.scene), reject);
+    });
+
+    function clearWorld() {
+      while (worldGroup.children.length) worldGroup.remove(worldGroup.children[0]);
+      while (pipeGroup.children.length) pipeGroup.remove(pipeGroup.children[0]);
+      clearGizmo();
+      clearDraft();
+      labelsDiv.innerHTML = '';
+      assetsMap.clear();
+      pickableAssetMeshes = [];
+      pipesList = [];
+      deletedDbPipeIds.clear();
+      dirtyAssetIds.clear();
+      undoStack = [];
+      updateDirtyUI();
+    }
+
+    async function loadFacility(data) {
+      loadingEl.style.display = 'flex';
+      currentData = data;
+      clearWorld();
+
+      frameHeight = data.height || 650;
+      setFrameHeight(frameHeight);
+      resizeRenderer();
+
+      const xs = data.assets.map(a => a.x);
+      const zs = data.assets.map(a => a.z);
+      const padX0 = Math.min(...xs) - 12, padX1 = Math.max(...xs) + 12;
+      const padZ0 = Math.min(...zs) - 12, padZ1 = Math.max(...zs) + 12;
+      const padW = Math.max(24, padX1 - padX0);
+      const padD = Math.max(24, padZ1 - padZ0);
+      const padCx = (padX0 + padX1) / 2, padCz = (padZ0 + padZ1) / 2;
+
+      const ground = new THREE.Mesh(
+        new THREE.PlaneGeometry(padW * 1.4, padD * 1.4),
+        new THREE.MeshStandardMaterial({ color: 0xdbe2ea, roughness: 0.96, metalness: 0.0 })
+      );
+      ground.rotation.x = -Math.PI / 2;
+      ground.position.set(padCx, -0.02, padCz);
+      worldGroup.add(ground);
+
+      const gridSize = Math.ceil(Math.max(padW, padD) * 1.4 / 4) * 4;
+      const grid = new THREE.GridHelper(gridSize, Math.round(gridSize / 2), 0x94a3b8, 0xcbd5e1);
+      grid.position.set(padCx, -0.005, padCz);
+      worldGroup.add(grid);
+
+      const parsedCache = {};
+      await Promise.all(
+        Object.entries(data.models).map(async ([sig, b64]) => {
+          parsedCache[sig] = await parseGlb(b64);
+        })
+      );
+
+      const worldBox = new THREE.Box3();
+      selectedId = data.highlightAssetId || null;
+
+      data.assets.forEach(a => {
+        const clone = parsedCache[a.sig].clone(true);
+        clone.position.set(a.x, a.y, a.z);
+        clone.rotation.y = THREE.MathUtils.degToRad(a.rot_deg || 0);
+
+        const dim = data.dimUnselected && !a.selected;
+        const tintColor = new THREE.Color(a.ring_color);
+
+        clone.traverse(node => {
+          if (node.isMesh) {
+            node.userData.assetId = a.id;
+            pickableAssetMeshes.push(node);
+            if (node.material) {
+              node.material = node.material.clone();
+              if (data.tintMode) node.material.color.lerp(tintColor, 0.72);
+              if (dim) {
+                node.material.transparent = true;
+                node.material.opacity = 0.36;
+              }
+            }
+          }
+        });
+        worldGroup.add(clone);
+
+        const abox = new THREE.Box3().setFromObject(clone);
+        worldBox.union(abox);
+        const boxSize = abox.getSize(new THREE.Vector3());
+        const center = abox.getCenter(new THREE.Vector3());
+        const centerOffset = new THREE.Vector3(center.x - a.x, 0, center.z - a.z);
+
+        const ringR = Math.max(boxSize.x, boxSize.z) * 0.56 + 0.35;
+        const ring = new THREE.Mesh(
+          new THREE.RingGeometry(ringR * (a.selected ? 0.88 : 0.92), ringR, 48),
+          new THREE.MeshBasicMaterial({
+            color: a.ring_color,
+            side: THREE.DoubleSide,
+            transparent: true,
+            opacity: a.selected ? 0.95 : (dim ? 0.32 : 0.78),
+          })
+        );
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.set(center.x, a.y + 0.02, center.z);
+        worldGroup.add(ring);
+
+        let labelEl = null;
+        const labelPos = new THREE.Vector3(center.x, abox.max.y + 0.75, center.z);
+        if (data.showLabels) {
+          labelEl = document.createElement('div');
+          labelEl.className = 'tag-label' + (a.selected ? ' selected' : '');
+          labelEl.style.borderBottom = `3px solid ${a.ring_color}`;
+          labelEl.textContent = a.tag;
+          labelsDiv.appendChild(labelEl);
+        }
+
+        assetsMap.set(a.id, {
+          data: a,
+          group: clone,
+          ring,
+          labelEl,
+          labelPos,
+          boxSize,
+          boxMaxY: abox.max.y,
+          centerOffset,
+          baseX: a.x,
+          baseZ: a.z,
+          baseRot: a.rot_deg || 0,
+          curX: a.x,
+          curZ: a.z,
+          curRot: a.rot_deg || 0,
+        });
+      });
+
+      // Load existing DB piping connections
+      (data.pipes || []).forEach(p => {
+        const item = {
+          key: `db_${p.id}`,
+          dbId: p.id,
+          fromId: p.from_asset_id,
+          toId: p.to_asset_id,
+          fluidType: p.fluid_type || 'Multiphase',
+          notes: p.notes || '',
+          waypointsFt: p.waypoints || [],
+          mesh: null,
+          isNew: false,
+        };
+        pipesList.push(item);
+        rebuildSinglePipe(item);
+      });
+
+      if (!worldBox.isEmpty()) {
+        const c = worldBox.getCenter(new THREE.Vector3());
+        const s = worldBox.getSize(new THREE.Vector3());
+        const maxD = Math.max(s.x, s.z, 12);
+        initialCamTarget.set(c.x, Math.max(1.5, s.y * 0.32), c.z);
+        initialCamPos.set(c.x + maxD * 0.42, Math.max(10, maxD * 0.42), c.z + maxD * 0.72);
+        camera.position.copy(initialCamPos);
+        controls.target.copy(initialCamTarget);
+        controls.update();
+      }
+
+      if (currentMode === 'move' && selectedId !== null) {
+        attachGizmo(selectedId);
+        updateInspector();
+      }
+      refreshLabelClasses();
+      loadingEl.style.display = 'none';
+      updateStatusHint();
+    }
+
+    // ---- Label projection & render loop ----------------------------------
+    const projVec = new THREE.Vector3();
+    function updateLabels() {
+      const w = canvas.parentElement.clientWidth || 800;
+      const h = canvas.parentElement.clientHeight || frameHeight;
+      assetsMap.forEach(entry => {
+        if (!entry.labelEl) return;
+        projVec.copy(entry.labelPos).project(camera);
+        if (projVec.z < -1 || projVec.z > 1) {
+          entry.labelEl.style.display = 'none';
+        } else {
+          entry.labelEl.style.display = 'block';
+          entry.labelEl.style.left = ((projVec.x * 0.5 + 0.5) * w) + 'px';
+          entry.labelEl.style.top = ((-projVec.y * 0.5 + 0.5) * h) + 'px';
+        }
+      });
+    }
+
+    window.addEventListener('resize', resizeRenderer);
+
+    window.addEventListener('message', (event) => {
+      if (!event.data || event.data.type !== 'streamlit:render') return;
+      const payload = event.data.args && event.data.args.payload;
+      if (!payload) return;
+      if (payload.stateHash && payload.stateHash === lastStateHash) return;
+      lastStateHash = payload.stateHash || null;
+      loadFacility(payload);
+    });
+
+    (function animate() {
+      requestAnimationFrame(animate);
+      controls.update();
+      renderer.render(scene, camera);
+      updateLabels();
+    })();
+
+    // Handshake with Streamlit host
+    sendToStreamlit('streamlit:componentReady', { apiVersion: 1 });
+    setFrameHeight(frameHeight);
+  </script>
+</body>
+</html>

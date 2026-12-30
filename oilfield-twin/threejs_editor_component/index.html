@@ -156,7 +156,7 @@
       <div class="mrow"><label class="ctrl-lbl" style="padding:0;" for="addType">Type</label><select class="ctrl" id="addType"></select></div>
       <div class="mrow"><label class="ctrl-lbl" style="padding:0;" for="addTag">Tag</label><input class="ctrl" id="addTag" type="text" placeholder="TK-101" /></div>
       <div class="mrow"><label class="ctrl-lbl" style="padding:0;" for="addName">Name</label><input class="ctrl" id="addName" type="text" placeholder="Optional label" /></div>
-      <div class="mrow"><label class="ctrl-lbl" style="padding:0;" for="addSite">Site</label><input class="ctrl" id="addSite" type="text" value="Battery 1" /></div>
+      <div class="mrow"><label class="ctrl-lbl" style="padding:0;" for="addSite">Site</label><input class="ctrl" id="addSite" list="siteOptions" type="text" value="Battery 1" /><datalist id="siteOptions"></datalist></div>
       <div class="mrow"><label class="ctrl-lbl" style="padding:0;" for="addMat">Material</label><select class="ctrl" id="addMat"></select></div>
       <div class="mrow"><label class="ctrl-lbl" style="padding:0;" for="addDiam">Diameter (ft)</label><input class="ctrl" id="addDiam" type="number" step="0.5" min="1" max="80" /></div>
       <div class="mrow"><label class="ctrl-lbl" style="padding:0;" for="addLen">Length/Ht (ft)</label><input class="ctrl" id="addLen" type="number" step="1" min="2" max="100" /></div>
@@ -1319,6 +1319,10 @@
 
       addType.innerHTML = (data.catalog || []).map(c => `<option value="${c.equipment_type}">${c.equipment_type}</option>`).join('');
       addMat.innerHTML = (data.materials || ['Carbon Steel']).map(m => `<option value="${m}">${m}</option>`).join('');
+      const siteListEl = document.getElementById('siteOptions');
+      if (siteListEl) {
+        siteListEl.innerHTML = (data.sites || []).map(s => `<option value="${s}"></option>`).join('');
+      }
 
       frameHeight = data.height || 650;
       setFrameHeight(frameHeight);

@@ -787,6 +787,8 @@ def build_facility_payload(
     show_piping: bool = True,
     show_labels: bool = True,
     highlight_asset_id: Optional[int] = None,
+    default_site: Optional[str] = None,
+    sites: Optional[Sequence[str]] = None,
     height: int = 660,
 ) -> Dict[str, Any]:
     """Build JSON payload sent to the bidirectional Three.js editor component."""
@@ -916,7 +918,8 @@ def build_facility_payload(
             }
         )
 
-    default_site = assets[0]["site"] if assets else "Battery 1"
+    resolved_sites = sorted({str(s) for s in (sites or []) if s} | {str(a["site"]) for a in assets if a.get("site")})
+    resolved_default_site = default_site or (assets[0]["site"] if assets else (resolved_sites[0] if resolved_sites else "Battery 1"))
 
     hash_src = json.dumps(
         {
@@ -926,6 +929,7 @@ def build_facility_payload(
             "show_piping": bool(show_piping),
             "show_labels": bool(show_labels),
             "highlight": highlight_asset_id,
+            "default_site": resolved_default_site,
         },
         sort_keys=True,
     )
@@ -935,7 +939,8 @@ def build_facility_payload(
         "models": model_b64,
         "catalog": catalog,
         "materials": db_config.MATERIALS,
-        "defaultSite": default_site,
+        "sites": resolved_sites,
+        "defaultSite": resolved_default_site,
         "assets": asset_payload,
         "pipes": pipe_payload,
         "tintMode": color_by != "Realistic PBR + Status Rings",
@@ -957,6 +962,8 @@ def render_facility_scene(
     show_piping: bool = True,
     show_labels: bool = True,
     highlight_asset_id: Optional[int] = None,
+    default_site: Optional[str] = None,
+    sites: Optional[Sequence[str]] = None,
     height: int = 660,
     key: str = "threejs_facility_editor_main",
 ) -> Optional[Dict[str, Any]]:
@@ -974,6 +981,8 @@ def render_facility_scene(
         show_piping=show_piping,
         show_labels=show_labels,
         highlight_asset_id=highlight_asset_id,
+        default_site=default_site,
+        sites=sites,
         height=height,
     )
     return _EDITOR_COMPONENT(payload=payload, default=None, key=key)

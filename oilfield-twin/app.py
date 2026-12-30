@@ -131,7 +131,56 @@ def _build_fleet_dataframe(
     return df, all_alerts
 
 
-def _render_sidebar(assets: List[Dict[str, Any]]) -> tuple[str, List[Dict[str, Any]]]:
+def _sync_facility_state(sites: List[str]) -> List[str]:
+    """Keep selected_facilities valid and auto-include newly created facilities."""
+    known = set(st.session_state.get("known_facilities", []))
+    if "selected_facilities" not in st.session_state:
+        st.session_state["selected_facilities"] = list(sites)
+    else:
+        current = [s for s in st.session_state["selected_facilities"] if s in sites]
+        newly_added = [s for s in sites if s not in known]
+        # Auto-include newly created facilities so users see them right away
+        merged = current + [s for s in newly_added if s not in current]
+        st.session_state["selected_facilities"] = merged
+    st.session_state["known_facilities"] = list(sites)
+    return list(st.session_state["selected_facilities"])
+
+
+def _set_facilities_cb(target: List[str]) -> None:
+    st.session_state["selected_facilities"] = list(target)
+
+
+def _render_facility_quick_bar(all_assets: List[Dict[str, Any]], key_prefix: str) -> None:
+    """One-click top-of-page facility switcher synced with the sidebar multiselect."""
+    sites = sorted({a["site"] for a in all_assets})
+    if len(sites) <= 1:
+        return
+    counts = {s: sum(1 for a in all_assets if a["site"] == s) for s in sites}
+    selected = list(st.session_state.get("selected_facilities", sites))
+    is_all = len(selected) == len(sites)
+
+    btn_cols = st.columns([1.2] + [1.0] * len(sites))
+    btn_cols[0].button(
+        f"All ({len(all_assets)})",
+        key=f"{key_prefix}_fac_all",
+        type="primary" if is_all else "secondary",
+        use_container_width=True,
+        on_click=_set_facilities_cb,
+        args=(list(sites),),
+    )
+    for idx, site in enumerate(sites, start=1):
+        is_single = selected == [site]
+        btn_cols[idx].button(
+            f"{site} ({counts[site]})",
+            key=f"{key_prefix}_fac_{idx}",
+            type="primary" if is_single else "secondary",
+            use_container_width=True,
+            on_click=_set_facilities_cb,
+            args=([site],),
+        )
+
+
+def _render_sidebar(assets: List[Dict[str, Any]]) -> tuple[str, List[Dict[str, Any]], List[str]]:
     st.sidebar.title("🛢️ Oilfield Digital Twin")
     st.sidebar.caption("Transparent screening model • US oilfield units")
 
@@ -141,6 +190,21 @@ def _render_sidebar(assets: List[Dict[str, Any]]) -> tuple[str, List[Dict[str, A
     else:
         st.sidebar.info(f"DB: **Local SQLite**\n\n`{Path(cfg['target']).name}`")
 
+    sites = sorted({a["site"] for a in assets})
+    _sync_facility_state(sites)
+
+    st.sidebar.subheader("Facility Filter")
+    sel_sites = st.sidebar.multiselect(
+        "Facilities (select 1 or more)",
+        options=sites,
+        key="selected_facilities",
+        help="Pick one facility to focus on a single pad, or select multiple to compare side by side.",
+    )
+    fb1, fb2 = st.sidebar.columns(2)
+    fb1.button("All", use_container_width=True, on_click=_set_facilities_cb, args=(list(sites),))
+    fb2.button("Clear", use_container_width=True, on_click=_set_facilities_cb, args=([],))
+
+    st.sidebar.divider()
     page = st.sidebar.radio(
         "Navigate",
         [
@@ -154,41 +218,65 @@ def _render_sidebar(assets: List[Dict[str, Any]]) -> tuple[str, List[Dict[str, A
     )
 
     st.sidebar.divider()
-    st.sidebar.subheader("Fleet Filters")
-    sites = sorted({a["site"] for a in assets})
+    st.sidebar.subheader("Equipment Filter")
     types = [t for t in db_config.EQUIPMENT_TYPES if any(a["equipment_type"] == t for a in assets)]
-
-    sel_sites = st.sidebar.multiselect("Site / Battery", sites, default=sites)
     sel_types = st.sidebar.multiselect("Equipment Type", types, default=types)
 
     filtered = [
         a for a in assets if a["site"] in sel_sites and a["equipment_type"] in sel_types
     ]
+    st.sidebar.caption(
+        f"Showing **{len(filtered)} / {len(assets)}** assets across "
+        f"**{len(sel_sites)} / {len(sites)}** facilities"
+    )
 
     st.sidebar.divider()
     with st.sidebar.expander("Maintenance"):
         confirm_reset = st.checkbox("Confirm reset to demo data", key="confirm_reset_cb")
         if st.button("Reset Demo Data", disabled=not confirm_reset, use_container_width=True):
             db_config.reset_demo_data()
+            st.session_state.pop("selected_facilities", None)
+            st.session_state.pop("known_facilities", None)
             st.success("Demo facilities re-seeded.")
             st.rerun()
 
     st.sidebar.caption(
         "Screening tool only — not formal API 579 FFS or NACE MR0175 certification."
     )
-    return page, filtered
+    return page, filtered, sel_sites
 
 
 def _render_fleet_overview(
     assets: List[Dict[str, Any]],
+    all_assets: List[Dict[str, Any]],
     evaluations: Dict[int, tuple[physics.CorrosionResult, physics.RemainingLifeResult, Optional[tuple[float, float, str, str]]]],
 ) -> None:
     st.header("Fleet Integrity & Corrosion Overview")
+    _render_facility_quick_bar(all_assets, "fleet")
     if not assets:
-        st.warning("No assets match the current sidebar filters (or database is empty).")
+        st.warning("No assets match the selected facilities/filters. Pick one or more facilities above or in the sidebar.")
         return
 
     df, all_alerts = _build_fleet_dataframe(assets, evaluations)
+
+    if df["Site"].nunique() > 1:
+        st.subheader("Facility Comparison Summary")
+        fac_rows = []
+        for site_name, grp in df.groupby("Site"):
+            f_rl = grp["RL (yr)"].dropna()
+            fac_rows.append(
+                {
+                    "Facility": site_name,
+                    "Assets": len(grp),
+                    "Critical / Below t_min": int(grp["Status"].isin(["Critical", "Retire / Below t_min"]).sum()),
+                    "Watch": int((grp["Status"] == "Watch").sum()),
+                    "Healthy": int((grp["Status"] == "Healthy").sum()),
+                    "Avg Governing CR (mpy)": round(float(grp["Governing CR (mpy)"].mean()), 2),
+                    "Min RL (yr)": round(float(f_rl.min()), 2) if not f_rl.empty else None,
+                    "Crit/Warn Alerts": int(grp["Crit/Warn"].sum()),
+                }
+            )
+        st.dataframe(pd.DataFrame(fac_rows), use_container_width=True, hide_index=True)
 
     critical_count = int(df["Status"].isin(["Critical", "Retire / Below t_min"]).sum())
     watch_count = int((df["Status"] == "Watch").sum())
@@ -300,6 +388,7 @@ def _render_3d_facility_view(
     all_assets: List[Dict[str, Any]],
     evaluations: Dict[int, tuple[physics.CorrosionResult, physics.RemainingLifeResult, Optional[tuple[float, float, str, str]]]],
     connections: List[Dict[str, Any]],
+    selected_sites: List[str],
 ) -> None:
     st.header("3D Facility Digital Twin View (Three.js + .glb)")
     st.caption(
@@ -307,8 +396,18 @@ def _render_3d_facility_view(
         "(zero Blender required on server) and rendered interactively in Three.js."
     )
 
+    _render_facility_quick_bar(all_assets, "view3d")
+
+    all_sites = sorted({a["site"] for a in all_assets})
+    default_site = selected_sites[0] if len(selected_sites) == 1 else (
+        selected_sites[0] if selected_sites else (all_sites[0] if all_sites else "Battery 1")
+    )
+
     if not filtered_assets:
-        st.info("Pad is currently empty — use **+ Add Vessel** inside the 3D toolbar below to place equipment.")
+        st.info(
+            "No vessels shown for the active facility filter — click a facility button above, "
+            "or use **+ Add Vessel** inside the 3D toolbar to place equipment."
+        )
 
     c1, c2, c3, c4 = st.columns([1.4, 1.3, 0.75, 0.75])
     color_by = c1.selectbox(
@@ -342,6 +441,8 @@ def _render_3d_facility_view(
             show_piping=show_piping,
             show_labels=show_labels,
             highlight_asset_id=int(sel_asset["id"]) if sel_asset is not None else None,
+            default_site=default_site,
+            sites=all_sites,
             height=660,
         )
 
@@ -1001,12 +1102,12 @@ def main() -> None:
         inspections_by_asset.setdefault(aid, []).append(row)
 
     evaluations = _evaluate_all(all_assets, inspections_by_asset)
-    page, filtered_assets = _render_sidebar(all_assets)
+    page, filtered_assets, selected_sites = _render_sidebar(all_assets)
 
     if page == "Fleet Overview":
-        _render_fleet_overview(filtered_assets, evaluations)
+        _render_fleet_overview(filtered_assets, all_assets, evaluations)
     elif page == "3D Facility View":
-        _render_3d_facility_view(filtered_assets, all_assets, evaluations, connections)
+        _render_3d_facility_view(filtered_assets, all_assets, evaluations, connections, selected_sites)
     elif page == "Asset Twin & Simulator":
         _render_asset_simulator(filtered_assets, inspections_by_asset)
     elif page == "Manage Assets":

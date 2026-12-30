@@ -26,6 +26,7 @@ oilfield-twin/
 ├── threejs_viewer.py             # Three.js .glb facility pad & single-vessel viewer
 ├── threejs_editor_component/
 │   └── index.html                # Bidirectional edit mode (add/delete vessels, X-Y move/rotate, A→B & draw pipes)
+├── multiphysics_3d.py            # Plotly Mesh3d multiphysics contours & translucent Water/Oil Cut view
 ├── app.py                        # Streamlit GUI
 ├── requirements.txt
 └── .env.example

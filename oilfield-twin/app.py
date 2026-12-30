@@ -17,6 +17,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 import db_config
+import multiphysics_3d
 import physics
 import threejs_viewer
 
@@ -713,22 +714,94 @@ def _render_asset_simulator(
         p3.metric("CO₂ / H₂S Ratio", ratio_txt)
         p4.metric("Rem. Allowance", f"{wi_rl.corrosion_allowance_in:.3f} in.")
 
-        st.markdown("#### 3D Vessel Model (Three.js `.glb` — Parametric from DB Dimensions)")
-        vessel_glb, vessel_model_key = _get_asset_glb(asset)
-        threejs_viewer.render_single_glb_viewer(
-            vessel_glb,
-            accent_color=STATUS_COLORS.get(wi_rl.status, "#64748B"),
-            height=400,
+        st.markdown("#### 3D Vessel View")
+        view_mode = st.selectbox(
+            "Select 3D View",
+            [
+                "Normal View",
+                "Water & Oil Cut",
+                "Analytical Multiphysics Contours",
+            ],
+            key=f"asset_3d_view_{aid}",
         )
-        v_note_col, v_dl_col = st.columns([2.2, 1.0])
-        v_note_col.caption(threejs_viewer.corrosion_zone_note(asset["equipment_type"]))
-        v_dl_col.download_button(
-            f"Download {asset['tag']}.glb ({len(vessel_glb) / 1024:.0f} KB)",
-            data=vessel_glb,
-            file_name=f"{asset['tag']}_{vessel_model_key}.glb",
-            mime="model/gltf-binary",
-            use_container_width=True,
-        )
+
+        if view_mode == "Normal View":
+            vessel_glb, vessel_model_key = _get_asset_glb(asset)
+            threejs_viewer.render_single_glb_viewer(
+                vessel_glb,
+                accent_color=STATUS_COLORS.get(wi_rl.status, "#64748B"),
+                height=420,
+            )
+            v_note_col, v_dl_col = st.columns([2.2, 1.0])
+            v_note_col.caption(threejs_viewer.corrosion_zone_note(asset["equipment_type"]))
+            v_dl_col.download_button(
+                f"Download {asset['tag']}.glb ({len(vessel_glb) / 1024:.0f} KB)",
+                data=vessel_glb,
+                file_name=f"{asset['tag']}_{vessel_model_key}.glb",
+                mime="model/gltf-binary",
+                use_container_width=True,
+            )
+        elif view_mode == "Water & Oil Cut":
+            cut_fig, cut_note = multiphysics_3d.build_water_oil_cut_figure(
+                asset, wi_wc, wi_corr, wi_rl
+            )
+            st.plotly_chart(cut_fig, use_container_width=True)
+            wc1, wc2, wc3 = st.columns(3)
+            wc1.metric("Water Cut", f"{wi_wc:.0f}%")
+            wc2.metric("Oil Cut", f"{100.0 - wi_wc:.0f}%")
+            wc3.metric("Water-Wetting Factor", f"{wi_corr.f_wc:.2f}")
+            st.caption(cut_note)
+        else:
+            mc1, mc2, mc3, mc4 = st.columns([1.8, 0.9, 1.0, 0.8])
+            contour_field = mc1.selectbox(
+                "Contour Field",
+                multiphysics_3d.CONTOUR_FIELDS,
+                key=f"mp_field_{aid}",
+            )
+            colorscale = mc2.selectbox(
+                "Colorscale",
+                multiphysics_3d.COLORSCALES,
+                key=f"mp_cmap_{aid}",
+            )
+            is_stress = contour_field == multiphysics_3d.CONTOUR_FIELDS[0]
+            stress_comp = mc3.selectbox(
+                "Stress Component",
+                multiphysics_3d.STRESS_COMPONENTS,
+                disabled=not is_stress,
+                key=f"mp_scomp_{aid}",
+            )
+            show_wire = mc4.checkbox("Wireframe", value=True, key=f"mp_wire_{aid}")
+
+            mp_fig, mp_meta = multiphysics_3d.build_multiphysics_figure(
+                asset=asset,
+                cond=wi_cond,
+                corr=wi_corr,
+                rl=wi_rl,
+                field_name=contour_field,
+                colorscale=colorscale,
+                show_wireframe=show_wire,
+                stress_component=stress_comp,
+            )
+            st.plotly_chart(mp_fig, use_container_width=True)
+
+            unit = mp_meta["unit"]
+            fmt = ".3f" if unit == "in." else (".0f" if unit == "psi" else ".1f")
+            mk1, mk2, mk3 = st.columns(3)
+            mk1.metric("Min", f"{mp_meta['min']:{fmt}} {unit}")
+            mk2.metric("Mean", f"{mp_meta['mean']:{fmt}} {unit}")
+            mk3.metric(
+                "Max",
+                f"{mp_meta['max']:{fmt}} {unit}",
+                delta="Screening Limit Exceeded" if mp_meta["exceed"] else "Within Screening Band",
+                delta_color="inverse" if mp_meta["exceed"] else "normal",
+            )
+            if mp_meta["exceed"]:
+                st.warning(f"Analytical screening alert: {mp_meta['note']}")
+            else:
+                st.caption(mp_meta["note"])
+            with st.expander("Contour Field Equation (Screening Basis)", expanded=False):
+                st.latex(mp_meta["formula"])
+                st.caption("Analytical screening contours — not a substitute for formal FEA, ASME VIII Div 2, or API 579 FFS.")
 
         st.markdown("#### Material & Chemistry Screening Alerts")
         if not wi_corr.alerts:

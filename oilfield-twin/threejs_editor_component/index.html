@@ -1,0 +1,1924 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Oilfield Facility 3D Editor</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body, #wrap {
+      margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+      background: #e8eef5; font-family: system-ui, -apple-system, Segoe UI, sans-serif;
+    }
+    #c { width: 100%; height: 100%; display: block; }
+
+    #toolbar {
+      position: absolute; top: 10px; left: 10px; right: 10px; z-index: 20;
+      display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+      pointer-events: none;
+    }
+    .group {
+      display: flex; align-items: center; gap: 4px; pointer-events: auto;
+      background: rgba(255, 255, 255, 0.92); backdrop-filter: blur(6px);
+      border: 1px solid #cbd5e1; border-radius: 8px; padding: 4px;
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12);
+    }
+    .btn {
+      border: 1px solid transparent; background: transparent; color: #0f172a;
+      padding: 5px 9px; border-radius: 6px; font-size: 12px; font-weight: 500;
+      cursor: pointer; white-space: nowrap; transition: background 0.12s;
+    }
+    .btn:hover:not(:disabled) { background: #e2e8f0; }
+    .btn:disabled { opacity: 0.42; cursor: not-allowed; }
+    .btn.active { background: #0f172a; color: #f8fafc; }
+    .btn.finish { background: #059669; color: #fff; }
+    .btn.finish:hover:not(:disabled) { background: #047857; }
+    .btn.save { background: #2563eb; color: #fff; font-weight: 600; }
+    .btn.save:hover:not(:disabled) { background: #1d4ed8; }
+    .btn.save.dirty { background: #059669; }
+    .btn.save.dirty:hover:not(:disabled) { background: #047857; }
+    .btn.add { background: #0f766e; color: #fff; font-weight: 600; }
+    .btn.add:hover:not(:disabled) { background: #115e59; }
+    .btn.danger { color: #b91c1c; }
+    .btn.danger.active { background: #b91c1c; color: #fff; }
+
+    #addModal {
+      position: absolute; top: 54px; left: 10px; z-index: 35;
+      display: none; flex-direction: column; gap: 7px; width: 280px;
+      background: rgba(255, 255, 255, 0.96); backdrop-filter: blur(8px);
+      border: 1px solid #cbd5e1; border-radius: 10px; padding: 12px 14px;
+      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.18); font-size: 12px; color: #0f172a;
+    }
+    #addModal .mrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    #addModal .mtitle { font-weight: 700; font-size: 13px; margin-bottom: 2px; }
+    #addModal input.ctrl, #addModal select.ctrl { flex: 1; max-width: 165px; }
+
+    select.ctrl, input.ctrl {
+      border: 1px solid #cbd5e1; background: #fff; color: #0f172a;
+      padding: 4px 6px; border-radius: 6px; font-size: 12px;
+    }
+    label.ctrl-lbl { font-size: 11px; color: #475569; padding-left: 4px; font-weight: 600; }
+
+    #inspector {
+      position: absolute; bottom: 42px; right: 10px; z-index: 20;
+      display: none; flex-direction: column; gap: 6px; min-width: 245px;
+      background: rgba(255, 255, 255, 0.94); backdrop-filter: blur(6px);
+      border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px 12px;
+      box-shadow: 0 4px 14px rgba(15, 23, 42, 0.16); font-size: 12px; color: #0f172a;
+    }
+    #inspector .row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    #inspector .title { font-weight: 700; font-size: 13px; }
+    #inspector .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; color: #334155; }
+
+    #statusHint {
+      position: absolute; bottom: 10px; left: 10px; z-index: 15;
+      background: rgba(255, 255, 255, 0.9); color: #1e293b; font-size: 11.5px;
+      padding: 5px 10px; border-radius: 6px; border: 1px solid #cbd5e1;
+      max-width: calc(100% - 280px);
+      box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
+    }
+
+    #tooltip {
+      position: absolute; display: none; pointer-events: none; z-index: 30;
+      background: rgba(15, 23, 42, 0.92); color: #f8fafc; padding: 9px 11px;
+      border-radius: 8px; font-size: 12px; line-height: 1.45; max-width: 300px;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+    }
+
+    .tag-label {
+      position: absolute; transform: translate(-50%, -100%); pointer-events: none; z-index: 5;
+      background: rgba(255, 255, 255, 0.92); color: #0f172a; font-size: 11px; font-weight: 600;
+      padding: 2px 6px; border-radius: 4px; border: 1px solid #cbd5e1; white-space: nowrap;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.15);
+    }
+    .tag-label.selected {
+      background: #0f172a; color: #f8fafc; border-color: #0f172a;
+      transform: translate(-50%, -105%) scale(1.08);
+    }
+    .tag-label.source {
+      background: #059669; color: #fff; border-color: #047857;
+    }
+
+    #loading {
+      position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+      background: rgba(232, 238, 245, 0.85); color: #0f172a; font-size: 14px; font-weight: 600; z-index: 40;
+    }
+
+    #colorbar {
+      position: absolute; bottom: 42px; right: 10px; z-index: 18;
+      display: none; flex-direction: column; gap: 4px; width: 228px;
+      background: rgba(255, 255, 255, 0.93); backdrop-filter: blur(6px);
+      border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px 10px;
+      box-shadow: 0 3px 12px rgba(15, 23, 42, 0.14); font-size: 11px; color: #0f172a;
+    }
+    #colorbar .cb-title { font-weight: 700; display: flex; justify-content: space-between; }
+    #colorbar .cb-bar { height: 10px; border-radius: 4px; border: 1px solid rgba(15,23,42,0.18); }
+    #colorbar .cb-ticks { display: flex; justify-content: space-between; font-family: ui-monospace, monospace; font-size: 10px; color: #334155; }
+    #colorbar .cb-thr { font-size: 10px; color: #b91c1c; font-weight: 600; }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="wrap">
+    <div id="toolbar">
+      <div class="group">
+        <button class="btn active" data-mode="view" title="Orbit, zoom, and hover vessels for telemetry">View</button>
+        <button class="btn" data-mode="move" title="Drag vessels locked to the X-Y ground plane and rotate around vertical axis">Move / Rotate</button>
+        <button class="btn" data-mode="connect" title="Click vessel A, optional bends, then vessel B to connect a pipeline">Connect A → B</button>
+        <button class="btn" data-mode="draw" title="Click ground points to draw a custom multi-segment pipeline">Draw Pipe</button>
+        <button class="btn danger" data-mode="delete_pipe" title="Click any pipeline to remove it">Delete Pipe</button>
+      </div>
+      <div class="group">
+        <label class="ctrl-lbl" for="streamSel">Pipe:</label>
+        <select class="ctrl" id="streamSel">
+          <option value="Multiphase">Multiphase</option>
+          <option value="Crude Oil">Crude Oil</option>
+          <option value="Produced Water">Produced Water</option>
+          <option value="Wet Gas">Wet Gas</option>
+        </select>
+        <label class="ctrl-lbl" for="snapSel">Snap:</label>
+        <select class="ctrl" id="snapSel">
+          <option value="1" selected>1 ft</option>
+          <option value="2">2 ft</option>
+          <option value="5">5 ft</option>
+          <option value="0">Off</option>
+        </select>
+      </div>
+      <div class="group">
+        <button class="btn add" id="openAddBtn" title="Add a new vessel directly onto the 3D pad">+ Add Vessel</button>
+        <button class="btn danger" data-mode="delete_asset" title="Click any vessel to remove it (and its attached pipes)">Delete Vessel</button>
+      </div>
+      <div class="group">
+        <button class="btn finish" id="finishPipeBtn" style="display:none;">Finish Pipe</button>
+        <button class="btn" id="cancelPipeBtn" style="display:none;">Cancel</button>
+        <button class="btn" id="undoBtn" disabled>Undo</button>
+        <button class="btn" id="resetCamBtn">Reset Cam</button>
+        <button class="btn save" id="saveBtn" disabled>Save to DB</button>
+      </div>
+    </div>
+
+    <div id="addModal">
+      <div class="mrow"><span class="mtitle">Add Vessel to Pad</span><button class="btn" id="closeAddBtn" style="padding:2px 6px;">✕</button></div>
+      <div class="mrow"><label class="ctrl-lbl" style="padding:0;" for="addType">Type</label><select class="ctrl" id="addType"></select></div>
+      <div class="mrow"><label class="ctrl-lbl" style="padding:0;" for="addTag">Tag</label><input class="ctrl" id="addTag" type="text" placeholder="TK-101" /></div>
+      <div class="mrow"><label class="ctrl-lbl" style="padding:0;" for="addName">Name</label><input class="ctrl" id="addName" type="text" placeholder="Optional label" /></div>
+      <div class="mrow"><label class="ctrl-lbl" style="padding:0;" for="addSite">Site</label><input class="ctrl" id="addSite" list="siteOptions" type="text" value="Battery 1" /><datalist id="siteOptions"></datalist></div>
+      <div class="mrow"><label class="ctrl-lbl" style="padding:0;" for="addMat">Material</label><select class="ctrl" id="addMat"></select></div>
+      <div class="mrow"><label class="ctrl-lbl" style="padding:0;" for="addDiam">Diameter (ft)</label><input class="ctrl" id="addDiam" type="number" step="0.5" min="1" max="80" /></div>
+      <div class="mrow"><label class="ctrl-lbl" style="padding:0;" for="addLen">Length/Ht (ft)</label><input class="ctrl" id="addLen" type="number" step="1" min="2" max="100" /></div>
+      <div class="mrow" style="margin-top:4px;">
+        <button class="btn" id="cancelAddBtn" style="border:1px solid #cbd5e1;flex:1;">Cancel</button>
+        <button class="btn add" id="startPlaceBtn" style="flex:1.4;">Place on Pad</button>
+      </div>
+    </div>
+
+    <div id="inspector">
+      <div class="row"><span class="title" id="inspTag">—</span><span class="mono" id="inspType">—</span></div>
+      <div class="row"><span class="mono" id="inspXY">X: 0.0 ft  Y: 0.0 ft</span></div>
+      <div class="row">
+        <label class="ctrl-lbl" style="padding:0;" for="inspRot">Rotation (°):</label>
+        <input class="ctrl" id="inspRot" type="number" step="5" style="width:72px;" />
+      </div>
+      <div class="row">
+        <button class="btn" id="rotMinusBtn" style="border:1px solid #cbd5e1;flex:1;">-15°</button>
+        <button class="btn" id="rotPlusBtn" style="border:1px solid #cbd5e1;flex:1;">+15°</button>
+        <button class="btn" id="rot90Btn" style="border:1px solid #cbd5e1;flex:1;">+90°</button>
+      </div>
+      <div class="row">
+        <button class="btn danger" id="inspDeleteBtn" style="border:1px solid #fca5a5;flex:1;">Delete Selected Vessel</button>
+      </div>
+    </div>
+
+    <div id="colorbar">
+      <div class="cb-title"><span id="cbLabel">Contour</span><span id="cbUnit" style="color:#475569;font-weight:500;"></span></div>
+      <div class="cb-bar" id="cbBar"></div>
+      <div class="cb-ticks"><span id="cbMin">0</span><span id="cbMean">avg</span><span id="cbMax">100</span></div>
+      <div class="cb-thr" id="cbThr"></div>
+    </div>
+    <div id="tooltip"></div>
+    <div id="labels"></div>
+    <div id="statusHint">View mode • Drag to orbit, scroll to zoom, hover any vessel for live telemetry.</div>
+    <div id="loading">Loading 3D facility models…</div>
+    <canvas id="c"></canvas>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+    const FT = 0.3048;
+    const DEFAULT_PIPE_Z_FT = 2.5; // Height above grade for drawn lines
+    const STREAM_COLORS = {
+      'Multiphase': '#64748B',
+      'Crude Oil': '#1F5F3B',
+      'Produced Water': '#1D6FA5',
+      'Wet Gas': '#CA9A1B',
+    };
+
+    // ---- Streamlit component protocol (zero-build) -----------------------
+    function sendToStreamlit(type, data) {
+      window.parent.postMessage({ isStreamlitMessage: true, type, ...data }, '*');
+    }
+    function setFrameHeight(h) {
+      sendToStreamlit('streamlit:setFrameHeight', { height: h });
+    }
+    function emitValue(val) {
+      sendToStreamlit('streamlit:setComponentValue', { value: val });
+    }
+
+    // ---- DOM handles -----------------------------------------------------
+    const canvas = document.getElementById('c');
+    const tooltip = document.getElementById('tooltip');
+    const labelsDiv = document.getElementById('labels');
+    const statusHint = document.getElementById('statusHint');
+    const loadingEl = document.getElementById('loading');
+    const streamSel = document.getElementById('streamSel');
+    const snapSel = document.getElementById('snapSel');
+    const finishPipeBtn = document.getElementById('finishPipeBtn');
+    const cancelPipeBtn = document.getElementById('cancelPipeBtn');
+    const undoBtn = document.getElementById('undoBtn');
+    const resetCamBtn = document.getElementById('resetCamBtn');
+    const saveBtn = document.getElementById('saveBtn');
+    const inspector = document.getElementById('inspector');
+    const inspTag = document.getElementById('inspTag');
+    const inspType = document.getElementById('inspType');
+    const inspXY = document.getElementById('inspXY');
+    const inspRot = document.getElementById('inspRot');
+    const openAddBtn = document.getElementById('openAddBtn');
+    const addModal = document.getElementById('addModal');
+    const addType = document.getElementById('addType');
+    const addTag = document.getElementById('addTag');
+    const addName = document.getElementById('addName');
+    const addSite = document.getElementById('addSite');
+    const addMat = document.getElementById('addMat');
+    const addDiam = document.getElementById('addDiam');
+    const addLen = document.getElementById('addLen');
+
+    // ---- Three.js core ---------------------------------------------------
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0xe8eef5);
+    scene.fog = new THREE.Fog(0xe8eef5, 110, 320);
+
+    const camera = new THREE.PerspectiveCamera(40, 1, 0.2, 600);
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.06;
+
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x94a3b8, 1.15));
+    const sun = new THREE.DirectionalLight(0xffffff, 1.55);
+    sun.position.set(45, 70, 50);
+    scene.add(sun);
+    const fill = new THREE.DirectionalLight(0xdbeafe, 0.45);
+    fill.position.set(-40, 25, -35);
+    scene.add(fill);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.maxPolarAngle = Math.PI * 0.495;
+
+    const worldGroup = new THREE.Group();
+    const pipeGroup = new THREE.Group();
+    const overlayGroup = new THREE.Group();
+    const gizmoGroup = new THREE.Group();
+    const previewGroup = new THREE.Group();
+    scene.add(worldGroup, pipeGroup, overlayGroup, gizmoGroup, previewGroup);
+
+    const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    const pipeDrawPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -(DEFAULT_PIPE_Z_FT * FT));
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+
+    // ---- State -----------------------------------------------------------
+    let lastStateHash = null;
+    let lastLayoutHash = null;
+    let lastVisualHash = null;
+    let lastDefaultSite = null;
+    let hasLoadedOnce = false;
+    let currentData = null;
+    let currentMode = 'view';
+    let assetsMap = new Map(); // id (int or "new_asset_N") -> entry
+    let parsedModelsCache = {}; // sig -> THREE.Group template
+    let pickableAssetMeshes = [];
+    let pipesList = []; // { key, dbId|null, fromId|null, toId|null, fluidType, notes, waypointsFt, mesh, curve, bendUs, isNew, serverData }
+    let deletedDbPipeIds = new Set();
+    let deletedDbAssetIds = new Set();
+    let newAssetRecords = new Map(); // tempId -> DB payload dict
+    let dirtyAssetIds = new Set();
+    let undoStack = [];
+    let tempPipeCounter = 1;
+    let tempAssetCounter = 1;
+
+    let particleMesh = null;
+    let particleSpecs = []; // { curve, u, speed, color }
+    let lastFrameTime = performance.now();
+    const _tmpMat = new THREE.Matrix4();
+    const _tmpPos = new THREE.Vector3();
+    const _tmpQuat = new THREE.Quaternion();
+    const _tmpScale = new THREE.Vector3(1, 1, 1);
+
+    let viewDownPt = null;
+    const colorbar = document.getElementById('colorbar');
+    const cbLabel = document.getElementById('cbLabel');
+    const cbUnit = document.getElementById('cbUnit');
+    const cbBar = document.getElementById('cbBar');
+    const cbMin = document.getElementById('cbMin');
+    const cbMean = document.getElementById('cbMean');
+    const cbMax = document.getElementById('cbMax');
+    const cbThr = document.getElementById('cbThr');
+
+    // Perceptual blue -> teal -> yellow -> orange -> red contour colormap
+    const CMAP_STOPS = [
+      [0.00, 0x1d4ed8],
+      [0.25, 0x0d9488],
+      [0.52, 0x84cc16],
+      [0.72, 0xfacc15],
+      [0.88, 0xf97316],
+      [1.00, 0xdc2626],
+    ];
+    const _cA = new THREE.Color();
+    const _cB = new THREE.Color();
+    function sampleColormap(rawT, inverted = false) {
+      let t = Math.max(0, Math.min(1, Number.isFinite(rawT) ? rawT : 0));
+      if (inverted) t = 1 - t;
+      for (let i = 0; i < CMAP_STOPS.length - 1; i++) {
+        const [t0, c0] = CMAP_STOPS[i];
+        const [t1, c1] = CMAP_STOPS[i + 1];
+        if (t >= t0 && t <= t1) {
+          const u = (t - t0) / Math.max(1e-6, t1 - t0);
+          _cA.setHex(c0);
+          _cB.setHex(c1);
+          return _cA.clone().lerp(_cB, u);
+        }
+      }
+      return new THREE.Color(inverted ? CMAP_STOPS[0][1] : CMAP_STOPS[CMAP_STOPS.length - 1][1]);
+    }
+    function normVal(v, cMin, cMax) {
+      return Math.max(0, Math.min(1, (v - cMin) / Math.max(1e-6, cMax - cMin)));
+    }
+
+    let pendingPlacement = null; // spec dict while placing ghost vessel
+    let ghostGroup = null;
+    let hoveredDeleteAssetId = null;
+
+    let selectedId = null;
+    let dragState = null; // { type: 'move'|'rotate', asset, offsetX, offsetZ, startX, startZ, startRot, startAngle }
+    let rotRingMesh = null;
+    let headingArrow = null;
+
+    let connectSourceId = null;
+    let draftPointsFt = []; // [[x_ft, y_ft, z_ft], ...]
+    let hoverCursorPt = null; // THREE.Vector3 on ground/pipe plane
+    let hoveredPipe = null;
+
+    let initialCamPos = new THREE.Vector3(35, 25, 45);
+    let initialCamTarget = new THREE.Vector3(18, 2, 8);
+    let frameHeight = 650;
+
+    function resizeRenderer() {
+      const w = canvas.parentElement.clientWidth || 800;
+      const h = canvas.parentElement.clientHeight || frameHeight;
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h, false);
+    }
+
+    function snapFt(val) {
+      const step = parseFloat(snapSel.value);
+      if (!step || step <= 0) return Math.round(val * 10) / 10;
+      return Math.round(val / step) * step;
+    }
+
+    function updateDirtyUI() {
+      const newPipesCount = pipesList.filter(p => p.isNew).length;
+      const total = dirtyAssetIds.size + newAssetRecords.size + deletedDbAssetIds.size + newPipesCount + deletedDbPipeIds.size;
+      saveBtn.disabled = total === 0;
+      saveBtn.classList.toggle('dirty', total > 0);
+      saveBtn.textContent = total > 0 ? `Save to DB (${total})` : 'Save to DB';
+      undoBtn.disabled = undoStack.length === 0;
+    }
+
+    function updateStatusHint() {
+      const hints = {
+        view: 'View mode • Click any vessel or pipe to inspect • Hover for telemetry • Drag to orbit, scroll to zoom.',
+        move: 'Move / Rotate mode • Left-drag a vessel on the X–Y plane (elevation locked), or drag the cyan ring to rotate. Right-drag to orbit.',
+        place_vessel: pendingPlacement
+          ? `Add Vessel • Move cursor on pad and left-click to place ${pendingPlacement.tag} (${pendingPlacement.equipment_type}). Esc to cancel.`
+          : 'Add Vessel • Click + Add Vessel to configure equipment.',
+        delete_asset: 'Delete Vessel • Hover any vessel to highlight it red, then left-click to remove it and its attached pipes.',
+        connect: connectSourceId === null
+          ? 'Connect A → B • Left-click Point A (source vessel).'
+          : `Connect A → B • Source: ${assetsMap.get(connectSourceId)?.data.tag || '?'} — click ground for optional bends, or click Point B (destination vessel).`,
+        draw: draftPointsFt.length === 0
+          ? 'Draw Pipe • Left-click on the pad (or near a vessel) to place the first vertex. Right-drag to orbit.'
+          : `Draw Pipe • ${draftPointsFt.length} point(s) placed — click to add bends, double-click or press Finish Pipe / Enter to complete, Esc to cancel.`,
+        delete_pipe: 'Delete Pipe • Hover a pipeline to highlight it red, then left-click to delete.',
+      };
+      statusHint.textContent = hints[currentMode] || '';
+      const activeDraft = (currentMode === 'draw' && draftPointsFt.length >= 2) || (currentMode === 'connect' && connectSourceId !== null) || (currentMode === 'place_vessel' && pendingPlacement !== null);
+      finishPipeBtn.style.display = (currentMode === 'draw' && draftPointsFt.length >= 2) ? 'inline-block' : 'none';
+      cancelPipeBtn.style.display = activeDraft ? 'inline-block' : 'none';
+    }
+
+    function clearGhost() {
+      if (ghostGroup) {
+        scene.remove(ghostGroup);
+        ghostGroup = null;
+      }
+      pendingPlacement = null;
+    }
+
+    function clearDraft() {
+      connectSourceId = null;
+      draftPointsFt = [];
+      hoverCursorPt = null;
+      clearGhost();
+      rebuildPreview();
+      refreshLabelClasses();
+      updateStatusHint();
+    }
+
+    function refreshRingColors() {
+      assetsMap.forEach((entry, id) => {
+        if (!entry.ring) return;
+        if (currentMode === 'delete_asset' && hoveredDeleteAssetId === id) {
+          entry.ring.material.color.set('#ef4444');
+          entry.ring.material.opacity = 1.0;
+        } else {
+          entry.ring.material.color.set(entry.data.ring_color);
+          entry.ring.material.opacity = (id === selectedId) ? 0.95 : 0.78;
+        }
+      });
+    }
+
+    function setMode(mode) {
+      currentMode = mode;
+      clearDraft();
+      dragState = null;
+      hoveredDeleteAssetId = null;
+      controls.enabled = true;
+      tooltip.style.display = 'none';
+      document.querySelectorAll('#toolbar .btn[data-mode]').forEach(b => {
+        b.classList.toggle('active', b.dataset.mode === mode);
+      });
+      if (mode !== 'move') {
+        clearGizmo();
+        inspector.style.display = 'none';
+      } else if (selectedId !== null && assetsMap.has(selectedId)) {
+        attachGizmo(selectedId);
+        updateInspector();
+      }
+      refreshRingColors();
+      refreshPipeColors();
+      updateColorbar(currentData);
+      updateStatusHint();
+    }
+
+    function refreshLabelClasses() {
+      assetsMap.forEach((entry, id) => {
+        if (!entry.labelEl) return;
+        entry.labelEl.classList.toggle('selected', id === selectedId);
+        entry.labelEl.classList.toggle('source', id === connectSourceId);
+      });
+    }
+
+    function clearGizmo() {
+      while (gizmoGroup.children.length) gizmoGroup.remove(gizmoGroup.children[0]);
+      rotRingMesh = null;
+      headingArrow = null;
+    }
+
+    function attachGizmo(assetId) {
+      clearGizmo();
+      const entry = assetsMap.get(assetId);
+      if (!entry) return;
+      const rad = Math.max(entry.boxSize.x, entry.boxSize.z) * 0.62 + 0.85;
+      const ringGeo = new THREE.TorusGeometry(rad, 0.14, 10, 64);
+      ringGeo.rotateX(Math.PI / 2);
+      const ringMat = new THREE.MeshBasicMaterial({ color: 0x06b6d4, transparent: true, opacity: 0.9 });
+      rotRingMesh = new THREE.Mesh(ringGeo, ringMat);
+      rotRingMesh.position.set(entry.curX, entry.data.y + 0.18, entry.curZ);
+      rotRingMesh.userData.isRotRing = true;
+      gizmoGroup.add(rotRingMesh);
+
+      const arrowDir = new THREE.Vector3(Math.sin(THREE.MathUtils.degToRad(entry.curRot)), 0, Math.cos(THREE.MathUtils.degToRad(entry.curRot)));
+      headingArrow = new THREE.ArrowHelper(
+        arrowDir,
+        new THREE.Vector3(entry.curX, entry.data.y + 0.22, entry.curZ),
+        rad + 0.9,
+        0x0891b2,
+        0.75,
+        0.45
+      );
+      gizmoGroup.add(headingArrow);
+    }
+
+    function syncGizmoPos(entry) {
+      if (!rotRingMesh || !headingArrow) return;
+      rotRingMesh.position.set(entry.curX, entry.data.y + 0.18, entry.curZ);
+      headingArrow.position.set(entry.curX, entry.data.y + 0.22, entry.curZ);
+      const radAngle = THREE.MathUtils.degToRad(entry.curRot);
+      headingArrow.setDirection(new THREE.Vector3(Math.sin(radAngle), 0, Math.cos(radAngle)));
+    }
+
+    function updateInspector() {
+      if (currentMode !== 'move' || selectedId === null || !assetsMap.has(selectedId)) {
+        inspector.style.display = 'none';
+        return;
+      }
+      const entry = assetsMap.get(selectedId);
+      const xFt = (entry.curX / FT).toFixed(1);
+      const yFt = (entry.curZ / FT).toFixed(1);
+      const rot = ((entry.curRot % 360) + 360) % 360;
+      inspTag.textContent = entry.data.tag;
+      inspType.textContent = entry.data.type;
+      inspXY.textContent = `X: ${xFt} ft  •  Y: ${yFt} ft  •  Z: ${entry.data.z_ft.toFixed(1)} ft (locked)`;
+      inspRot.value = Math.round(rot);
+      inspector.style.display = 'flex';
+    }
+
+    function markAssetDirty(entry) {
+      if (entry.isNew) return;
+      const moved = Math.abs(entry.curX - entry.baseX) > 0.005 || Math.abs(entry.curZ - entry.baseZ) > 0.005;
+      const rotated = Math.abs((((entry.curRot - entry.baseRot) % 360) + 540) % 360 - 180) > 0.1;
+      if (moved || rotated) dirtyAssetIds.add(entry.data.id);
+      else dirtyAssetIds.delete(entry.data.id);
+      updateDirtyUI();
+    }
+
+    function applyAssetTransform(entry, newX, newZ, newRotDeg) {
+      entry.curX = newX;
+      entry.curZ = newZ;
+      entry.curRot = ((newRotDeg % 360) + 360) % 360;
+      entry.group.position.set(entry.curX, entry.data.y, entry.curZ);
+      entry.group.rotation.y = THREE.MathUtils.degToRad(entry.curRot);
+      const deltaRad = THREE.MathUtils.degToRad(entry.curRot - entry.baseRot);
+      const c = Math.cos(deltaRad), s = Math.sin(deltaRad);
+      const rox = entry.centerOffset.x * c + entry.centerOffset.z * s;
+      const roz = -entry.centerOffset.x * s + entry.centerOffset.z * c;
+      entry.ring.position.set(entry.curX + rox, entry.data.y + 0.02, entry.curZ + roz);
+      if (entry.labelPos) {
+        entry.labelPos.set(entry.curX + rox, entry.boxMaxY + 0.75, entry.curZ + roz);
+      }
+      if (entry.isNew && newAssetRecords.has(entry.data.id)) {
+        const rec = newAssetRecords.get(entry.data.id);
+        rec.x_ft = round2(entry.curX / FT);
+        rec.y_ft = round2(entry.curZ / FT);
+        rec.rotation_deg = Math.round(entry.curRot * 10) / 10;
+      }
+      syncGizmoPos(entry);
+      rebuildConnectedPipes(entry.data.id);
+      markAssetDirty(entry);
+      if (selectedId === entry.data.id) updateInspector();
+    }
+
+    function spawnAssetEntry(a, isNew = false, scaleOverride = null) {
+      const template = parsedModelsCache[a.sig];
+      if (!template) return null;
+      const clone = template.clone(true);
+      if (scaleOverride) {
+        clone.scale.set(scaleOverride.sx, scaleOverride.sy, scaleOverride.sz);
+      }
+      clone.position.set(a.x, a.y, a.z);
+      clone.rotation.y = THREE.MathUtils.degToRad(a.rot_deg || 0);
+
+      const dim = !isNew && currentData.dimUnselected && !a.selected;
+      const tintColor = new THREE.Color(a.ring_color);
+
+      clone.traverse(node => {
+        if (node.isMesh) {
+          node.userData.assetId = a.id;
+          node.geometry = node.geometry.clone();
+          pickableAssetMeshes.push(node);
+          if (node.material) {
+            node.material = node.material.clone();
+            node.userData.origColor = node.material.color ? node.material.color.clone() : new THREE.Color(0x94a3b8);
+            node.userData.origRoughness = node.material.roughness;
+            node.userData.origMetalness = node.material.metalness;
+            node.userData.origMap = node.material.map || null;
+          }
+        }
+      });
+      worldGroup.add(clone);
+
+      const abox = new THREE.Box3().setFromObject(clone);
+      const boxSize = abox.getSize(new THREE.Vector3());
+      const center = abox.getCenter(new THREE.Vector3());
+      const centerOffset = new THREE.Vector3(center.x - a.x, 0, center.z - a.z);
+
+      const ringR = Math.max(boxSize.x, boxSize.z) * 0.56 + 0.35;
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(ringR * (a.selected ? 0.88 : 0.92), ringR, 48),
+        new THREE.MeshBasicMaterial({
+          color: a.ring_color,
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: a.selected ? 0.95 : (dim ? 0.32 : 0.78),
+        })
+      );
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.set(center.x, a.y + 0.02, center.z);
+      worldGroup.add(ring);
+
+      let labelEl = null;
+      const labelPos = new THREE.Vector3(center.x, abox.max.y + 0.75, center.z);
+      if (currentData.showLabels) {
+        labelEl = document.createElement('div');
+        labelEl.className = 'tag-label' + (a.selected ? ' selected' : '');
+        labelEl.style.borderBottom = `3px solid ${a.ring_color}`;
+        labelEl.textContent = isNew ? `${a.tag} *` : a.tag;
+        labelsDiv.appendChild(labelEl);
+      }
+
+      const entry = {
+        data: a,
+        isNew,
+        scaleOverride,
+        group: clone,
+        ring,
+        labelEl,
+        labelPos,
+        boxSize,
+        boxMaxY: abox.max.y,
+        centerOffset,
+        baseX: a.x,
+        baseZ: a.z,
+        baseRot: a.rot_deg || 0,
+        curX: a.x,
+        curZ: a.z,
+        curRot: a.rot_deg || 0,
+      };
+      assetsMap.set(a.id, entry);
+      return entry;
+    }
+
+    function removeAssetFromScene(assetId, recordUndo = true) {
+      const entry = assetsMap.get(assetId);
+      if (!entry) return;
+      const removedPipes = [];
+      pipesList = pipesList.filter(p => {
+        if (p.fromId === assetId || p.toId === assetId) {
+          if (p.mesh) {
+            pipeGroup.remove(p.mesh);
+            p.mesh.geometry.dispose();
+            p.mesh.material.dispose();
+          }
+          if (!p.isNew && p.dbId !== null) deletedDbPipeIds.add(p.dbId);
+          removedPipes.push({ ...p, mesh: null });
+          return false;
+        }
+        return true;
+      });
+      worldGroup.remove(entry.group);
+      worldGroup.remove(entry.ring);
+      if (entry.labelEl) entry.labelEl.remove();
+      pickableAssetMeshes = pickableAssetMeshes.filter(m => m.userData.assetId !== assetId);
+      assetsMap.delete(assetId);
+
+      let savedNewRec = null;
+      if (entry.isNew) {
+        savedNewRec = newAssetRecords.get(assetId) || null;
+        newAssetRecords.delete(assetId);
+      } else {
+        deletedDbAssetIds.add(assetId);
+        dirtyAssetIds.delete(assetId);
+      }
+      if (selectedId === assetId) {
+        selectedId = null;
+        clearGizmo();
+        updateInspector();
+      }
+      if (recordUndo) {
+        undoStack.push({
+          type: 'del_asset',
+          entryData: { ...entry.data, x: entry.curX, z: entry.curZ, rot_deg: entry.curRot },
+          isNew: entry.isNew,
+          scaleOverride: entry.scaleOverride,
+          newRec: savedNewRec,
+          removedPipes,
+        });
+      }
+      hoveredDeleteAssetId = null;
+      updateDirtyUI();
+    }
+
+    // ---- Pipeline geometry builders --------------------------------------
+    function buildPipeCurve(pipe) {
+      const pts = [];
+      if (pipe.waypointsFt && pipe.waypointsFt.length >= 2) {
+        pipe.waypointsFt.forEach((wp, idx) => {
+          let x = wp[0] * FT;
+          let z = wp[1] * FT;
+          let y = (wp[2] !== undefined ? wp[2] : DEFAULT_PIPE_Z_FT) * FT;
+          if (idx === 0 && pipe.fromId !== null && assetsMap.has(pipe.fromId)) {
+            const e = assetsMap.get(pipe.fromId);
+            x = e.curX; z = e.curZ; y = e.data.y + 0.72;
+          } else if (idx === pipe.waypointsFt.length - 1 && pipe.toId !== null && assetsMap.has(pipe.toId)) {
+            const e = assetsMap.get(pipe.toId);
+            x = e.curX; z = e.curZ; y = e.data.y + 0.72;
+          }
+          pts.push(new THREE.Vector3(x, y, z));
+        });
+      } else if (pipe.fromId !== null && pipe.toId !== null && assetsMap.has(pipe.fromId) && assetsMap.has(pipe.toId)) {
+        const s = assetsMap.get(pipe.fromId);
+        const d = assetsMap.get(pipe.toId);
+        const sy = s.data.y + 0.72;
+        const dy = d.data.y + 0.72;
+        const pipeY = Math.max(sy, dy) + 0.25;
+        const midX = (s.curX + d.curX) / 2;
+        pts.push(
+          new THREE.Vector3(s.curX, sy, s.curZ),
+          new THREE.Vector3(s.curX, pipeY, s.curZ),
+          new THREE.Vector3(midX, pipeY, s.curZ),
+          new THREE.Vector3(midX, pipeY, d.curZ),
+          new THREE.Vector3(d.curX, pipeY, d.curZ),
+          new THREE.Vector3(d.curX, dy, d.curZ),
+        );
+      }
+      const curve = new THREE.CurvePath();
+      for (let i = 0; i < pts.length - 1; i++) {
+        if (pts[i].distanceTo(pts[i + 1]) > 0.02) {
+          curve.add(new THREE.LineCurve3(pts[i], pts[i + 1]));
+        }
+      }
+      return curve;
+    }
+
+    function computeBendUs(curve) {
+      const bendUs = [];
+      const n = curve.curves.length;
+      if (n < 2) return bendUs;
+      const lens = curve.curves.map(c => c.getLength());
+      const tot = lens.reduce((a, b) => a + b, 0) || 1;
+      let acc = 0;
+      for (let i = 0; i < n - 1; i++) {
+        acc += lens[i];
+        const v1 = curve.curves[i].v2.clone().sub(curve.curves[i].v1).normalize();
+        const v2 = curve.curves[i + 1].v2.clone().sub(curve.curves[i + 1].v1).normalize();
+        const dot = Math.max(-1, Math.min(1, v1.dot(v2)));
+        const deg = THREE.MathUtils.radToDeg(Math.acos(dot));
+        if (deg >= 24) bendUs.push(acc / tot);
+      }
+      return bendUs;
+    }
+
+    function createPipeMesh(pipe) {
+      const curve = buildPipeCurve(pipe);
+      if (curve.curves.length === 0) return null;
+      const color = STREAM_COLORS[pipe.fluidType] || '#64748B';
+      const nps = (pipe.serverData && pipe.serverData.nps_in) ? pipe.serverData.nps_in : 3.5;
+      const radius = Math.min(0.22, Math.max(0.09, 0.055 + nps * 0.022));
+      const tubSegs = Math.max(24, curve.curves.length * 10);
+      const radSegs = 10;
+      const geo = new THREE.TubeGeometry(curve, tubSegs, radius, radSegs, false);
+      geo.userData.tubSegs = tubSegs;
+      geo.userData.radSegs = radSegs;
+      const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.38, metalness: 0.30, transparent: true, opacity: 0.46 });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.userData.pipeKey = pipe.key;
+      pipe.curve = curve;
+      pipe.bendUs = computeBendUs(curve);
+      return mesh;
+    }
+
+    function rebuildSinglePipe(pipe) {
+      if (pipe.mesh) {
+        pipeGroup.remove(pipe.mesh);
+        pipe.mesh.geometry.dispose();
+        pipe.mesh.material.dispose();
+        pipe.mesh = null;
+      }
+      const show = currentData ? currentData.showPiping : true;
+      if (!show) return;
+      const mesh = createPipeMesh(pipe);
+      if (mesh) {
+        pipe.mesh = mesh;
+        pipeGroup.add(mesh);
+      }
+    }
+
+    function paintPipeMesh(pipe, data) {
+      if (!pipe.mesh || !pipe.curve) return;
+      const mode = (data && data.contourMode) ? data.contourMode : 'Realistic PBR + Flow';
+      const meta = (data && data.contourMeta) ? data.contourMeta : { min: 0, max: 100, inverted: false };
+      const sd = pipe.serverData || null;
+      const m = sd ? sd.metrics : null;
+      const isSelected = sd ? Boolean(sd.selected) : false;
+      const isOpen = sd ? Boolean(sd.valve_open) : true;
+      const geo = pipe.mesh.geometry;
+      const mat = pipe.mesh.material;
+
+      if (hoveredPipe === pipe && currentMode === 'delete_pipe') {
+        mat.vertexColors = false;
+        mat.color.set('#ef4444');
+        mat.emissive.set('#7f1d1d');
+        mat.emissiveIntensity = 0.7;
+        mat.opacity = 0.95;
+        mat.transparent = false;
+        return;
+      }
+
+      mat.emissive.set(isSelected ? '#2563eb' : '#000000');
+      mat.emissiveIntensity = isSelected ? 0.48 : 0.0;
+
+      if (mode === 'Realistic PBR + Flow' || !m) {
+        mat.vertexColors = false;
+        mat.color.set(isOpen ? (STREAM_COLORS[pipe.fluidType] || '#64748B') : '#94a3b8');
+        mat.transparent = isOpen && (data ? data.animateFlow : true);
+        mat.opacity = mat.transparent ? 0.44 : 0.85;
+        return;
+      }
+
+      // Per-vertex contour coloring along pipe curve (with elbow corrosion spikes!)
+      const posAttr = geo.attributes.position;
+      const vCount = posAttr.count;
+      const tubSegs = geo.userData.tubSegs || 24;
+      const radSegs = geo.userData.radSegs || 10;
+      const ringSize = radSegs + 1;
+      const colors = new Float32Array(vCount * 3);
+      const bendUs = pipe.bendUs || [];
+
+      for (let i = 0; i < vCount; i++) {
+        const segIdx = Math.min(tubSegs, Math.floor(i / ringSize));
+        const u = segIdx / tubSegs;
+        let val = 0;
+        if (mode === 'Pressure (psig)') {
+          val = m.p_in + (m.p_out - m.p_in) * u;
+        } else if (mode === 'Velocity / API 14E (%)') {
+          val = m.erosion_pct;
+        } else if (mode === 'Stress (% Allowable)') {
+          val = m.stress_pct;
+        } else if (mode === 'Remaining Life (yr)') {
+          val = m.rl_yr;
+        } else if (mode === 'Water Cut / Phase (%)') {
+          val = m.wc_pct;
+        } else {
+          // Corrosion Rate (mpy): spike red directly at detected waypoint elbows!
+          let crBase = Math.max(m.cr_straight, m.cr_tol * 0.7);
+          if (m.cr_elbow > m.cr_straight * 1.05 && bendUs.length > 0) {
+            let peak = 0;
+            for (const bu of bendUs) {
+              const d = (u - bu) / 0.055;
+              peak = Math.max(peak, Math.exp(-0.5 * d * d));
+            }
+            crBase = crBase + (m.cr_elbow - crBase) * peak;
+          }
+          val = crBase;
+        }
+        const col = isOpen ? sampleColormap(normVal(val, meta.min, meta.max), meta.inverted) : new THREE.Color(0x94a3b8);
+        colors[i * 3] = col.r;
+        colors[i * 3 + 1] = col.g;
+        colors[i * 3 + 2] = col.b;
+      }
+      geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      mat.vertexColors = true;
+      mat.color.set('#ffffff');
+      mat.transparent = false;
+      mat.opacity = isOpen ? 0.94 : 0.55;
+      mat.needsUpdate = true;
+    }
+
+    function paintAssetEntry(entry, data) {
+      const mode = (data && data.contourMode) ? data.contourMode : 'Realistic PBR + Flow';
+      const meta = (data && data.contourMeta) ? data.contourMeta : { min: 0, max: 100, inverted: false };
+      const a = entry.data;
+      const m = a.metrics || null;
+      const eqType = a.type || '';
+      const isSelected = Boolean(a.selected || entry.data.id === selectedId);
+      const localBox = new THREE.Box3().setFromObject(entry.group);
+      const bMin = localBox.min, bMax = localBox.max;
+      const dy = Math.max(0.1, bMax.y - bMin.y);
+      const dx = Math.max(0.1, bMax.x - bMin.x);
+      const wcFrac = m ? Math.max(0, Math.min(1, (m.water_cut_pct || 0) / 100)) : 0.5;
+      const liqFill = (m && m.liq_fill_frac > 0) ? m.liq_fill_frac : 0.56;
+      const wp = new THREE.Vector3();
+
+      entry.group.traverse(node => {
+        if (!node.isMesh || !node.material) return;
+        const mat = node.material;
+        mat.emissive = mat.emissive || new THREE.Color(0x000000);
+        mat.emissive.set(isSelected && currentMode === 'view' ? '#2563eb' : '#000000');
+        mat.emissiveIntensity = (isSelected && currentMode === 'view') ? 0.18 : 0.0;
+
+        if (mode === 'Realistic PBR + Flow' || entry.isNew || !m) {
+          mat.vertexColors = false;
+          if (node.userData.origColor) mat.color.copy(node.userData.origColor);
+          if (node.userData.origMap !== undefined) mat.map = node.userData.origMap;
+          mat.needsUpdate = true;
+          return;
+        }
+
+        const geo = node.geometry;
+        const pos = geo.attributes.position;
+        const colors = new Float32Array(pos.count * 3);
+        for (let i = 0; i < pos.count; i++) {
+          wp.fromBufferAttribute(pos, i).applyMatrix4(node.matrixWorld);
+          const zf = Math.max(0, Math.min(1, (wp.y - bMin.y) / dy));
+          const uf = Math.max(0, Math.min(1, (wp.x - bMin.x) / dx));
+          let col;
+          if (mode === 'Water Cut / Phase (%)') {
+            if (zf < liqFill * wcFrac) col = new THREE.Color(0x0ea5e9);      // water
+            else if (zf < liqFill) col = new THREE.Color(0x16a34a);           // oil
+            else col = new THREE.Color(0xfacc15);                             // gas/vapor
+          } else {
+            let val = m.scalar || 0;
+            if (mode === 'Pressure (psig)') {
+              const hydro = (eqType === 'Storage Tank' || eqType === 'Gun Barrel') ? (1 - zf) * 8.0 : 0.0;
+              val = (m.pressure_psig || 0) + hydro;
+            } else if (mode === 'Stress (% Allowable)') {
+              const chime = Math.exp(-0.5 * (zf / 0.08) ** 2) * 0.35;
+              val = (m.stress_pct || 0) * (0.90 + chime);
+            } else if (mode === 'Corrosion Rate (mpy)') {
+              const bot = Math.exp(-0.5 * (zf / 0.22) ** 2) * 0.45;
+              const iface = Math.exp(-0.5 * ((zf - liqFill * wcFrac) / 0.12) ** 2) * 0.32;
+              const inlet = Math.exp(-0.5 * ((uf - 0.15) / 0.14) ** 2) * 0.22;
+              val = (m.cr_mpy || 0) * (0.68 + bot + iface + inlet);
+            } else if (mode === 'Remaining Life (yr)') {
+              const botPenalty = Math.exp(-0.5 * (zf / 0.22) ** 2) * 0.28;
+              val = (m.rl_yr || 0) * (1.0 - botPenalty);
+            }
+            col = sampleColormap(normVal(val, meta.min, meta.max), meta.inverted);
+          }
+          colors[i * 3] = col.r;
+          colors[i * 3 + 1] = col.g;
+          colors[i * 3 + 2] = col.b;
+        }
+        geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+        mat.vertexColors = true;
+        mat.map = null;
+        mat.color.set('#ffffff');
+        mat.needsUpdate = true;
+      });
+    }
+
+    function clearOverlaysAndParticles() {
+      while (overlayGroup.children.length) {
+        const ch = overlayGroup.children[0];
+        if (ch.geometry) ch.geometry.dispose();
+        if (ch.material) ch.material.dispose();
+        overlayGroup.remove(ch);
+      }
+      particleMesh = null;
+      particleSpecs = [];
+    }
+
+    function rebuildOverlaysAndParticles(data) {
+      clearOverlaysAndParticles();
+      if (!data) return;
+
+      // 1. Subtle vessel liquid / water-cut bands in Realistic PBR + Flow mode
+      if (data.contourMode === 'Realistic PBR + Flow') {
+        assetsMap.forEach(entry => {
+          const m = entry.data.metrics;
+          if (!m || !m.liq_fill_frac || m.liq_fill_frac <= 0) return;
+          const sz = entry.boxSize;
+          const rad = Math.max(sz.x, sz.z) * 0.50 + 0.08;
+          const wcFrac = Math.max(0.05, Math.min(0.98, (m.water_cut_pct || 50) / 100));
+          const bandY = entry.data.y + Math.max(0.25, sz.y * m.liq_fill_frac * wcFrac);
+          if (entry.data.type === 'Storage Tank' || entry.data.type === 'Gun Barrel') {
+            const band = new THREE.Mesh(
+              new THREE.TorusGeometry(rad, 0.075, 8, 40),
+              new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.72 })
+            );
+            band.rotation.x = Math.PI / 2;
+            band.position.set(entry.curX + entry.centerOffset.x, bandY, entry.curZ + entry.centerOffset.z);
+            overlayGroup.add(band);
+          }
+        });
+      }
+
+      // 2. Closed-valve discs + elbow hotspot spheres on pipes
+      pipesList.forEach(pipe => {
+        if (!pipe.curve || !pipe.serverData) return;
+        const sd = pipe.serverData;
+        const m = sd.metrics;
+        if (!sd.valve_open) {
+          const mid = pipe.curve.getPointAt(0.5);
+          const disc = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.28, 0.28, 0.09, 16),
+            new THREE.MeshBasicMaterial({ color: 0xdc2626 })
+          );
+          disc.position.copy(mid);
+          overlayGroup.add(disc);
+          return;
+        }
+        if (data.showHotspots && m && m.cr_elbow > m.cr_straight * 1.15 && m.cr_elbow >= 10 && pipe.bendUs) {
+          pipe.bendUs.forEach(bu => {
+            const bp = pipe.curve.getPointAt(Math.max(0.02, Math.min(0.98, bu)));
+            const halo = new THREE.Mesh(
+              new THREE.SphereGeometry(0.27, 14, 14),
+              new THREE.MeshBasicMaterial({ color: m.cr_elbow >= 25 ? 0xdc2626 : 0xf97316, transparent: true, opacity: 0.72 })
+            );
+            halo.position.copy(bp);
+            overlayGroup.add(halo);
+          });
+        }
+      });
+
+      // 3. Batched InstancedMesh animated phase particles inside flowing pipes!
+      if (!data.animateFlow) return;
+      pipesList.forEach(pipe => {
+        if (!pipe.curve || !pipe.serverData || !pipe.serverData.valve_open) return;
+        const m = pipe.serverData.metrics;
+        if (!m || (m.oil_bpd + m.water_bpd + m.gas_mcfd) <= 0.1 || m.v_mix <= 0.05) return;
+        const len = pipe.curve.getLength();
+        const count = Math.max(5, Math.min(20, Math.round(len * 0.85)));
+        const speedNorm = Math.max(0.08, Math.min(0.85, (m.v_mix * 0.45 + 1.2) / Math.max(2.5, len)));
+
+        // Weighted phase coloring (green=oil, blue=water, ochre/yellow=gas)
+        const tot = Math.max(1e-6, m.oil_bpd + m.water_bpd + m.gas_mcfd * 0.35);
+        const fOil = m.oil_bpd / tot;
+        const fWat = m.water_bpd / tot;
+        for (let i = 0; i < count; i++) {
+          const frac = i / count;
+          const roll = ((i * 37) % 100) / 100;
+          let hex = 0xfacc15; // gas
+          if (m.gas_mcfd > 0.1 && m.oil_bpd + m.water_bpd < 0.1) hex = 0xfacc15;
+          else if (m.water_bpd > 0.1 && m.oil_bpd + m.gas_mcfd < 0.1) hex = 0x38bdf8;
+          else if (m.oil_bpd > 0.1 && m.water_bpd + m.gas_mcfd < 0.1) hex = 0x22c55e;
+          else if (roll < fOil) hex = 0x22c55e;
+          else if (roll < fOil + fWat) hex = 0x38bdf8;
+          else hex = 0xfacc15;
+
+          particleSpecs.push({ curve: pipe.curve, u: frac, speed: speedNorm, color: new THREE.Color(hex) });
+        }
+      });
+
+      if (particleSpecs.length > 0) {
+        const pGeo = new THREE.SphereGeometry(0.115, 10, 10);
+        const pMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+        particleMesh = new THREE.InstancedMesh(pGeo, pMat, particleSpecs.length);
+        particleMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        particleSpecs.forEach((sp, i) => {
+          particleMesh.setColorAt(i, sp.color);
+          sp.curve.getPointAt(sp.u, _tmpPos);
+          _tmpMat.compose(_tmpPos, _tmpQuat, _tmpScale);
+          particleMesh.setMatrixAt(i, _tmpMat);
+        });
+        if (particleMesh.instanceColor) particleMesh.instanceColor.needsUpdate = true;
+        particleMesh.instanceMatrix.needsUpdate = true;
+        overlayGroup.add(particleMesh);
+      }
+    }
+
+    function updateColorbar(data) {
+      if (!data || data.contourMode === 'Realistic PBR + Flow' || currentMode === 'move') {
+        colorbar.style.display = 'none';
+        return;
+      }
+      const cm = data.contourMeta;
+      cbLabel.textContent = cm.label;
+      cbUnit.textContent = cm.unit;
+      const cssStops = CMAP_STOPS.map(([t, hex]) => `#${hex.toString(16).padStart(6, '0')} ${Math.round((cm.inverted ? (1 - t) : t) * 100)}%`);
+      if (cm.inverted) cssStops.reverse();
+      cbBar.style.background = `linear-gradient(to right, ${cssStops.join(', ')})`;
+      cbMin.textContent = `${cm.min}`;
+      cbMean.textContent = `avg ${cm.mean}`;
+      cbMax.textContent = `${cm.max}`;
+      cbThr.textContent = cm.threshold !== null ? `Screening limit: ${cm.threshold} ${cm.unit}` : '';
+      colorbar.style.display = 'flex';
+    }
+
+    function applyVisualState(data) {
+      currentData = data;
+      // Sync updated server metrics onto existing assets & pipes without touching geometry/camera!
+      const assetById = new Map((data.assets || []).map(a => [a.id, a]));
+      assetsMap.forEach((entry, id) => {
+        const fresh = assetById.get(id);
+        if (fresh) {
+          entry.data = fresh;
+          if (entry.labelEl) {
+            entry.labelEl.style.display = data.showLabels ? 'block' : 'none';
+            entry.labelEl.style.borderBottom = `3px solid ${fresh.ring_color}`;
+          }
+        }
+        paintAssetEntry(entry, data);
+      });
+
+      const pipeById = new Map((data.pipes || []).map(p => [p.id, p]));
+      pipesList.forEach(p => {
+        if (p.dbId !== null && pipeById.has(p.dbId)) {
+          p.serverData = pipeById.get(p.dbId);
+        }
+        paintPipeMesh(p, data);
+      });
+
+      selectedId = (data.selectedEntity && data.selectedEntity.kind === 'asset') ? data.selectedEntity.id : null;
+      refreshRingColors();
+      refreshLabelClasses();
+      rebuildOverlaysAndParticles(data);
+      updateColorbar(data);
+    }
+
+    function refreshPipeColors() {
+      pipesList.forEach(p => paintPipeMesh(p, currentData));
+    }
+
+    function rebuildPreview() {
+      while (previewGroup.children.length) {
+        const ch = previewGroup.children[0];
+        if (ch.geometry) ch.geometry.dispose();
+        if (ch.material) ch.material.dispose();
+        previewGroup.remove(ch);
+      }
+      const color = STREAM_COLORS[streamSel.value] || '#2563eb';
+      const pts = [];
+      if (currentMode === 'connect' && connectSourceId !== null && assetsMap.has(connectSourceId)) {
+        const s = assetsMap.get(connectSourceId);
+        pts.push(new THREE.Vector3(s.curX, s.data.y + 0.85, s.curZ));
+      }
+      draftPointsFt.forEach(wp => {
+        pts.push(new THREE.Vector3(wp[0] * FT, wp[2] * FT, wp[1] * FT));
+      });
+      if (hoverCursorPt && (currentMode === 'draw' || (currentMode === 'connect' && connectSourceId !== null))) {
+        pts.push(new THREE.Vector3(hoverCursorPt.x, DEFAULT_PIPE_Z_FT * FT, hoverCursorPt.z));
+      }
+      if (pts.length >= 2) {
+        const curve = new THREE.CurvePath();
+        for (let i = 0; i < pts.length - 1; i++) {
+          if (pts[i].distanceTo(pts[i + 1]) > 0.05) curve.add(new THREE.LineCurve3(pts[i], pts[i + 1]));
+        }
+        if (curve.curves.length > 0) {
+          const tube = new THREE.Mesh(
+            new THREE.TubeGeometry(curve, Math.max(8, curve.curves.length * 4), 0.14, 8, false),
+            new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.72 })
+          );
+          previewGroup.add(tube);
+        }
+      }
+      pts.slice(0, hoverCursorPt ? pts.length - 1 : pts.length).forEach(pt => {
+        const node = new THREE.Mesh(
+          new THREE.SphereGeometry(0.24, 14, 14),
+          new THREE.MeshBasicMaterial({ color })
+        );
+        node.position.copy(pt);
+        previewGroup.add(node);
+      });
+    }
+
+    function commitDraftPipe(destAssetId = null) {
+      let srcId = null;
+      let dstId = destAssetId;
+      let waypointsFt = draftPointsFt.slice();
+
+      if (currentMode === 'connect') {
+        srcId = connectSourceId;
+        if (srcId === null || dstId === null || srcId === dstId) {
+          clearDraft();
+          return;
+        }
+        if (waypointsFt.length > 0) {
+          const s = assetsMap.get(srcId);
+          const d = assetsMap.get(dstId);
+          waypointsFt = [
+            [round2(s.curX / FT), round2(s.curZ / FT), round2((s.data.z_ft || 0) + DEFAULT_PIPE_Z_FT)],
+            ...waypointsFt,
+            [round2(d.curX / FT), round2(d.curZ / FT), round2((d.data.z_ft || 0) + DEFAULT_PIPE_Z_FT)],
+          ];
+        }
+      } else if (currentMode === 'draw') {
+        if (waypointsFt.length < 2) return;
+        // Auto-attach endpoints if close to a vessel center
+        const first = findNearbyAssetId(waypointsFt[0][0], waypointsFt[0][1], 6.5);
+        const last = findNearbyAssetId(waypointsFt[waypointsFt.length - 1][0], waypointsFt[waypointsFt.length - 1][1], 6.5);
+        if (first !== null) srcId = first;
+        if (last !== null && last !== srcId) dstId = last;
+      }
+
+      const key = `new_${tempPipeCounter++}`;
+      const newPipe = {
+        key,
+        dbId: null,
+        fromId: srcId,
+        toId: dstId,
+        fluidType: streamSel.value,
+        notes: currentMode === 'connect' ? 'Connected in 3D editor' : 'Drawn in 3D editor',
+        waypointsFt,
+        mesh: null,
+        isNew: true,
+      };
+      pipesList.push(newPipe);
+      rebuildSinglePipe(newPipe);
+      undoStack.push({ type: 'add_pipe', pipeKey: key });
+      clearDraft();
+      updateDirtyUI();
+    }
+
+    function round2(v) { return Math.round(v * 100) / 100; }
+
+    function findNearbyAssetId(xFt, yFt, maxDistFt) {
+      let bestId = null;
+      let bestD = maxDistFt;
+      assetsMap.forEach((entry, id) => {
+        const d = Math.hypot((entry.curX / FT) - xFt, (entry.curZ / FT) - yFt);
+        if (d < bestD) { bestD = d; bestId = id; }
+      });
+      return bestId;
+    }
+
+    // ---- Pointer helpers -------------------------------------------------
+    function setPointer(ev) {
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+    }
+
+    function hitAsset(ev) {
+      setPointer(ev);
+      const hits = raycaster.intersectObjects(pickableAssetMeshes, false);
+      return hits.length > 0 ? hits[0].object.userData.assetId : null;
+    }
+
+    function hitPipe(ev) {
+      setPointer(ev);
+      const meshes = pipesList.map(p => p.mesh).filter(Boolean);
+      const hits = raycaster.intersectObjects(meshes, false);
+      if (hits.length === 0) return null;
+      const key = hits[0].object.userData.pipeKey;
+      return pipesList.find(p => p.key === key) || null;
+    }
+
+    function intersectPlane(ev, plane) {
+      setPointer(ev);
+      const pt = new THREE.Vector3();
+      return raycaster.ray.intersectPlane(plane, pt);
+    }
+
+    function rebuildConnectedPipes(assetId) {
+      pipesList.forEach(p => {
+        if (p.fromId === assetId || p.toId === assetId) {
+          rebuildSinglePipe(p);
+          paintPipeMesh(p, currentData);
+        }
+      });
+    }
+
+    canvas.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0) return; // Right/middle drag always orbits!
+      if (!currentData) return;
+
+      if (currentMode === 'view') {
+        viewDownPt = { x: ev.clientX, y: ev.clientY };
+        return;
+      }
+
+      if (currentMode === 'move') {
+        setPointer(ev);
+        if (rotRingMesh) {
+          const rh = raycaster.intersectObject(rotRingMesh, false);
+          if (rh.length > 0 && selectedId !== null && assetsMap.has(selectedId)) {
+            const entry = assetsMap.get(selectedId);
+            const gPt = intersectPlane(ev, new THREE.Plane(new THREE.Vector3(0, 1, 0), -entry.data.y));
+            if (gPt) {
+              dragState = {
+                type: 'rotate',
+                asset: entry,
+                startX: entry.curX,
+                startZ: entry.curZ,
+                startRot: entry.curRot,
+                startAngle: Math.atan2(gPt.x - entry.curX, gPt.z - entry.curZ),
+              };
+              controls.enabled = false;
+              return;
+            }
+          }
+        }
+        const aid = hitAsset(ev);
+        if (aid !== null && assetsMap.has(aid)) {
+          selectedId = aid;
+          const entry = assetsMap.get(aid);
+          attachGizmo(aid);
+          refreshLabelClasses();
+          updateInspector();
+          const gPt = intersectPlane(ev, new THREE.Plane(new THREE.Vector3(0, 1, 0), -entry.data.y));
+          if (gPt) {
+            dragState = {
+              type: 'move',
+              asset: entry,
+              offsetX: entry.curX - gPt.x,
+              offsetZ: entry.curZ - gPt.z,
+              startX: entry.curX,
+              startZ: entry.curZ,
+              startRot: entry.curRot,
+            };
+            controls.enabled = false;
+          }
+        }
+      } else if (currentMode === 'connect') {
+        const aid = hitAsset(ev);
+        if (aid !== null) {
+          if (connectSourceId === null) {
+            connectSourceId = aid;
+            draftPointsFt = [];
+            refreshLabelClasses();
+            rebuildPreview();
+            updateStatusHint();
+          } else if (aid !== connectSourceId) {
+            commitDraftPipe(aid);
+          }
+        } else if (connectSourceId !== null) {
+          const pt = intersectPlane(ev, pipeDrawPlane);
+          if (pt) {
+            draftPointsFt.push([snapFt(pt.x / FT), snapFt(pt.z / FT), DEFAULT_PIPE_Z_FT]);
+            rebuildPreview();
+            updateStatusHint();
+          }
+        }
+      } else if (currentMode === 'draw') {
+        const aid = hitAsset(ev);
+        if (aid !== null && assetsMap.has(aid)) {
+          const e = assetsMap.get(aid);
+          draftPointsFt.push([round2(e.curX / FT), round2(e.curZ / FT), round2((e.data.z_ft || 0) + DEFAULT_PIPE_Z_FT)]);
+        } else {
+          const pt = intersectPlane(ev, pipeDrawPlane);
+          if (pt) {
+            draftPointsFt.push([snapFt(pt.x / FT), snapFt(pt.z / FT), DEFAULT_PIPE_Z_FT]);
+          }
+        }
+        rebuildPreview();
+        updateStatusHint();
+      } else if (currentMode === 'place_vessel' && pendingPlacement) {
+        const pt = intersectPlane(ev, groundPlane);
+        if (pt) {
+          const xFt = snapFt(pt.x / FT);
+          const yFt = snapFt(pt.z / FT);
+          const tempId = `new_asset_${tempAssetCounter++}`;
+          const spec = pendingPlacement;
+          const newRec = {
+            temp_id: tempId,
+            tag: spec.tag,
+            name: spec.name || `${spec.equipment_type} ${spec.tag}`,
+            site: spec.site || (currentData.defaultSite || 'Battery 1'),
+            equipment_type: spec.equipment_type,
+            material: spec.material,
+            diameter_ft: spec.diameter_ft,
+            length_ft: spec.length_ft,
+            orientation: spec.orientation,
+            x_ft: xFt,
+            y_ft: yFt,
+            z_ft: 0.0,
+            rotation_deg: 0.0,
+          };
+          newAssetRecords.set(tempId, newRec);
+          const assetObj = {
+            id: tempId,
+            sig: spec.sig,
+            tag: newRec.tag,
+            name: newRec.name,
+            site: newRec.site,
+            type: newRec.equipment_type,
+            material: newRec.material,
+            x: xFt * FT,
+            y: 0.0,
+            z: yFt * FT,
+            x_ft: xFt,
+            y_ft: yFt,
+            z_ft: 0.0,
+            rot_deg: 0.0,
+            status: 'New (unsaved)',
+            ring_color: '#0f766e',
+            cr_modeled: 'Calculated on save',
+            cr_measured: 'N/A',
+            rl: 'Calculated on save',
+            ptwc: 'Default operating envelope',
+            alerts: 'None yet',
+            selected: true,
+          };
+          const sx = spec.diameter_ft / spec.default_diameter_ft;
+          const sy = spec.orientation === 'vertical' ? (spec.length_ft / spec.default_length_ft) : sx;
+          const sz = spec.orientation === 'horizontal' ? (spec.length_ft / spec.default_length_ft) : sx;
+          spawnAssetEntry(assetObj, true, { sx, sy, sz });
+          undoStack.push({ type: 'add_asset', id: tempId });
+          selectedId = tempId;
+          setMode('move');
+          updateDirtyUI();
+        }
+      } else if (currentMode === 'delete_asset') {
+        const aid = hitAsset(ev);
+        if (aid !== null && assetsMap.has(aid)) {
+          removeAssetFromScene(aid, true);
+        }
+      } else if (currentMode === 'delete_pipe') {
+        const p = hitPipe(ev);
+        if (p) {
+          if (p.mesh) {
+            pipeGroup.remove(p.mesh);
+            p.mesh.geometry.dispose();
+            p.mesh.material.dispose();
+          }
+          pipesList = pipesList.filter(x => x.key !== p.key);
+          if (!p.isNew && p.dbId !== null) deletedDbPipeIds.add(p.dbId);
+          undoStack.push({ type: 'del_pipe', pipe: { ...p, mesh: null } });
+          hoveredPipe = null;
+          rebuildOverlaysAndParticles(currentData);
+          updateDirtyUI();
+        }
+      }
+    });
+
+    canvas.addEventListener('pointermove', (ev) => {
+      if (!currentData) return;
+
+      if (dragState) {
+        const entry = dragState.asset;
+        const gPt = intersectPlane(ev, new THREE.Plane(new THREE.Vector3(0, 1, 0), -entry.data.y));
+        if (!gPt) return;
+        if (dragState.type === 'move') {
+          const nxFt = snapFt((gPt.x + dragState.offsetX) / FT);
+          const nzFt = snapFt((gPt.z + dragState.offsetZ) / FT);
+          applyAssetTransform(entry, nxFt * FT, nzFt * FT, entry.curRot);
+        } else if (dragState.type === 'rotate') {
+          const curAng = Math.atan2(gPt.x - entry.curX, gPt.z - entry.curZ);
+          const deltaDeg = THREE.MathUtils.radToDeg(curAng - dragState.startAngle);
+          const rawRot = dragState.startRot + deltaDeg;
+          const snapped = (parseFloat(snapSel.value) > 0) ? Math.round(rawRot / 5) * 5 : rawRot;
+          applyAssetTransform(entry, entry.curX, entry.curZ, snapped);
+        }
+        return;
+      }
+
+      if (currentMode === 'view') {
+        const rect = renderer.domElement.getBoundingClientRect();
+        const aid = hitAsset(ev);
+        if (aid !== null && assetsMap.has(aid)) {
+          const a = assetsMap.get(aid).data;
+          const m = a.metrics || {};
+          tooltip.style.display = 'block';
+          tooltip.style.left = Math.min(rect.width - 305, ev.clientX - rect.left + 14) + 'px';
+          tooltip.style.top = Math.max(48, ev.clientY - rect.top + 14) + 'px';
+          tooltip.innerHTML =
+            `<b>${a.tag} — ${a.name}</b><br>` +
+            `${a.type} (${a.material})<br>` +
+            `${a.rates || ''}<br>` +
+            `Status: <span style="color:${a.ring_color};font-weight:700">${a.status}</span> • RL: ${a.rl}<br>` +
+            `Modeled CR: ${a.cr_modeled} | Meas: ${a.cr_measured}<br>` +
+            `${a.ptwc}` + (m.sizing_status ? ` • Sizing: ${m.sizing_status}` : '') + `<br>` +
+            `<span style="color:#fcd34d">Click to inspect / What-If</span>`;
+          return;
+        }
+        const p = hitPipe(ev);
+        if (p && p.serverData) {
+          const sd = p.serverData;
+          const m = sd.metrics;
+          tooltip.style.display = 'block';
+          tooltip.style.left = Math.min(rect.width - 305, ev.clientX - rect.left + 14) + 'px';
+          tooltip.style.top = Math.max(48, ev.clientY - rect.top + 14) + 'px';
+          tooltip.innerHTML =
+            `<b>${sd.pipe_tag} (${sd.nps_in}" ${sd.schedule})</b> • ${sd.valve_open ? 'OPEN' : 'CLOSED'}<br>` +
+            `${sd.from_tag} → ${sd.to_tag} (${sd.fluid_type})<br>` +
+            `Flow: ${m.oil_bpd} oil / ${m.water_bpd} H₂O / ${m.gas_mcfd} Mcf<br>` +
+            `P: ${m.p_in} → ${m.p_out} psig (ΔP ${m.dp_psi} psi)<br>` +
+            `V: ${m.v_mix} / ${m.v_erosional} ft/s (${m.erosion_pct}% API 14E)<br>` +
+            `CR: ${m.cr_straight} mpy (elbow ${m.cr_elbow}, TOL ${m.cr_tol})<br>` +
+            `<span style="color:#fcd34d">Click to resize / toggle valve</span>`;
+          return;
+        }
+        tooltip.style.display = 'none';
+      } else if (currentMode === 'draw' || (currentMode === 'connect' && connectSourceId !== null)) {
+        const pt = intersectPlane(ev, pipeDrawPlane);
+        if (pt) {
+          hoverCursorPt = new THREE.Vector3(snapFt(pt.x / FT) * FT, pt.y, snapFt(pt.z / FT) * FT);
+          rebuildPreview();
+        }
+      } else if (currentMode === 'place_vessel' && ghostGroup) {
+        const pt = intersectPlane(ev, groundPlane);
+        if (pt) {
+          ghostGroup.position.set(snapFt(pt.x / FT) * FT, 0, snapFt(pt.z / FT) * FT);
+        }
+      } else if (currentMode === 'delete_asset') {
+        const aid = hitAsset(ev);
+        if (aid !== hoveredDeleteAssetId) {
+          hoveredDeleteAssetId = aid;
+          refreshRingColors();
+          canvas.style.cursor = aid !== null ? 'pointer' : 'crosshair';
+        }
+      } else if (currentMode === 'delete_pipe') {
+        const p = hitPipe(ev);
+        if (p !== hoveredPipe) {
+          hoveredPipe = p;
+          refreshPipeColors();
+          canvas.style.cursor = p ? 'pointer' : 'crosshair';
+        }
+      }
+    });
+
+    window.addEventListener('pointerup', (ev) => {
+      if (currentMode === 'view' && viewDownPt) {
+        const dist = Math.hypot(ev.clientX - viewDownPt.x, ev.clientY - viewDownPt.y);
+        viewDownPt = null;
+        if (dist < 5 && ev.target === canvas) {
+          const aid = hitAsset(ev);
+          if (aid !== null && typeof aid === 'number') {
+            emitValue({ action: 'select', kind: 'asset', id: aid, nonce: Date.now() });
+            return;
+          }
+          const p = hitPipe(ev);
+          if (p && p.dbId !== null) {
+            emitValue({ action: 'select', kind: 'pipe', id: p.dbId, nonce: Date.now() });
+            return;
+          }
+        }
+      }
+      if (!dragState) return;
+      const e = dragState.asset;
+      const changed = Math.abs(e.curX - dragState.startX) > 0.005 || Math.abs(e.curZ - dragState.startZ) > 0.005 || Math.abs(e.curRot - dragState.startRot) > 0.1;
+      if (changed) {
+        undoStack.push({
+          type: 'transform',
+          id: e.data.id,
+          prevX: dragState.startX,
+          prevZ: dragState.startZ,
+          prevRot: dragState.startRot,
+        });
+        updateDirtyUI();
+      }
+      dragState = null;
+      controls.enabled = true;
+    });
+
+    canvas.addEventListener('dblclick', () => {
+      if (currentMode === 'draw' && draftPointsFt.length >= 2) {
+        // Deduplicate last point added by second click of dblclick
+        const n = draftPointsFt.length;
+        if (n >= 3 && Math.hypot(draftPointsFt[n - 1][0] - draftPointsFt[n - 2][0], draftPointsFt[n - 1][1] - draftPointsFt[n - 2][1]) < 0.5) {
+          draftPointsFt.pop();
+        }
+        commitDraftPipe(null);
+      }
+    });
+
+    window.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape') {
+        if (draftPointsFt.length > 0 || connectSourceId !== null) clearDraft();
+      } else if (ev.key === 'Enter' && currentMode === 'draw' && draftPointsFt.length >= 2) {
+        commitDraftPipe(null);
+      }
+    });
+
+    // ---- Toolbar wiring --------------------------------------------------
+    document.querySelectorAll('#toolbar .btn[data-mode]').forEach(btn => {
+      btn.addEventListener('click', () => setMode(btn.dataset.mode));
+    });
+    streamSel.addEventListener('change', () => rebuildPreview());
+    finishPipeBtn.addEventListener('click', () => commitDraftPipe(null));
+    cancelPipeBtn.addEventListener('click', () => clearDraft());
+    resetCamBtn.addEventListener('click', () => {
+      camera.position.copy(initialCamPos);
+      controls.target.copy(initialCamTarget);
+      controls.update();
+    });
+
+    function rotateSelected(deltaDeg) {
+      if (selectedId === null || !assetsMap.has(selectedId)) return;
+      const e = assetsMap.get(selectedId);
+      undoStack.push({ type: 'transform', id: e.data.id, prevX: e.curX, prevZ: e.curZ, prevRot: e.curRot });
+      applyAssetTransform(e, e.curX, e.curZ, e.curRot + deltaDeg);
+    }
+    document.getElementById('rotMinusBtn').addEventListener('click', () => rotateSelected(-15));
+    document.getElementById('rotPlusBtn').addEventListener('click', () => rotateSelected(15));
+    document.getElementById('rot90Btn').addEventListener('click', () => rotateSelected(90));
+    inspRot.addEventListener('change', () => {
+      if (selectedId === null || !assetsMap.has(selectedId)) return;
+      const e = assetsMap.get(selectedId);
+      const val = parseFloat(inspRot.value);
+      if (Number.isFinite(val)) {
+        undoStack.push({ type: 'transform', id: e.data.id, prevX: e.curX, prevZ: e.curZ, prevRot: e.curRot });
+        applyAssetTransform(e, e.curX, e.curZ, val);
+      }
+    });
+
+    // ---- Add Vessel Modal wiring -----------------------------------------
+    function suggestNextTag(prefix) {
+      let n = 101;
+      const used = new Set();
+      assetsMap.forEach(e => used.add(String(e.data.tag).toUpperCase()));
+      while (used.has(`${prefix}-${n}`)) n++;
+      return `${prefix}-${n}`;
+    }
+
+    function syncAddFormToType() {
+      if (!currentData || !currentData.catalog) return;
+      const item = currentData.catalog.find(c => c.equipment_type === addType.value) || currentData.catalog[0];
+      if (!item) return;
+      addTag.value = suggestNextTag(item.prefix);
+      addDiam.value = item.default_diameter_ft;
+      addLen.value = item.default_length_ft;
+    }
+
+    openAddBtn.addEventListener('click', () => {
+      if (!currentData || !currentData.catalog) return;
+      addSite.value = currentData.defaultSite || 'Battery 1';
+      addName.value = '';
+      syncAddFormToType();
+      addModal.style.display = 'flex';
+    });
+    addType.addEventListener('change', syncAddFormToType);
+    document.getElementById('closeAddBtn').addEventListener('click', () => { addModal.style.display = 'none'; });
+    document.getElementById('cancelAddBtn').addEventListener('click', () => { addModal.style.display = 'none'; });
+    document.getElementById('startPlaceBtn').addEventListener('click', () => {
+      const item = currentData.catalog.find(c => c.equipment_type === addType.value);
+      if (!item || !parsedModelsCache[item.sig]) return;
+      const diam = Math.max(1.0, parseFloat(addDiam.value) || item.default_diameter_ft);
+      const len = Math.max(2.0, parseFloat(addLen.value) || item.default_length_ft);
+      const tag = (addTag.value || suggestNextTag(item.prefix)).trim().toUpperCase();
+      setMode('place_vessel');
+      pendingPlacement = {
+        equipment_type: item.equipment_type,
+        sig: item.sig,
+        orientation: item.orientation,
+        default_diameter_ft: item.default_diameter_ft,
+        default_length_ft: item.default_length_ft,
+        tag,
+        name: addName.value.trim(),
+        site: addSite.value.trim() || (currentData.defaultSite || 'Battery 1'),
+        material: addMat.value || 'Carbon Steel',
+        diameter_ft: diam,
+        length_ft: len,
+      };
+      ghostGroup = parsedModelsCache[item.sig].clone(true);
+      const sx = diam / item.default_diameter_ft;
+      const sy = item.orientation === 'vertical' ? (len / item.default_length_ft) : sx;
+      const sz = item.orientation === 'horizontal' ? (len / item.default_length_ft) : sx;
+      ghostGroup.scale.set(sx, sy, sz);
+      ghostGroup.traverse(n => {
+        if (n.isMesh && n.material) {
+          n.material = n.material.clone();
+          n.material.transparent = true;
+          n.material.opacity = 0.52;
+        }
+      });
+      scene.add(ghostGroup);
+      addModal.style.display = 'none';
+      updateStatusHint();
+    });
+
+    document.getElementById('inspDeleteBtn').addEventListener('click', () => {
+      if (selectedId !== null && assetsMap.has(selectedId)) {
+        removeAssetFromScene(selectedId, true);
+      }
+    });
+
+    // ---- Undo / Save -----------------------------------------------------
+    undoBtn.addEventListener('click', () => {
+      const act = undoStack.pop();
+      if (!act) return;
+      if (act.type === 'transform' && assetsMap.has(act.id)) {
+        const e = assetsMap.get(act.id);
+        applyAssetTransform(e, act.prevX, act.prevZ, act.prevRot);
+      } else if (act.type === 'add_asset') {
+        removeAssetFromScene(act.id, false);
+      } else if (act.type === 'del_asset') {
+        if (act.isNew && act.newRec) {
+          newAssetRecords.set(act.entryData.id, act.newRec);
+        } else {
+          deletedDbAssetIds.delete(act.entryData.id);
+        }
+        spawnAssetEntry(act.entryData, act.isNew, act.scaleOverride);
+        (act.removedPipes || []).forEach(rp => {
+          const restored = { ...rp, mesh: null };
+          pipesList.push(restored);
+          if (!restored.isNew && restored.dbId !== null) deletedDbPipeIds.delete(restored.dbId);
+          rebuildSinglePipe(restored);
+        });
+      } else if (act.type === 'add_pipe') {
+        const p = pipesList.find(x => x.key === act.pipeKey);
+        if (p) {
+          if (p.mesh) { pipeGroup.remove(p.mesh); p.mesh.geometry.dispose(); p.mesh.material.dispose(); }
+          pipesList = pipesList.filter(x => x.key !== act.pipeKey);
+        }
+      } else if (act.type === 'del_pipe') {
+        const restored = { ...act.pipe, mesh: null };
+        pipesList.push(restored);
+        if (!restored.isNew && restored.dbId !== null) deletedDbPipeIds.delete(restored.dbId);
+        rebuildSinglePipe(restored);
+      }
+      updateDirtyUI();
+    });
+
+    saveBtn.addEventListener('click', () => {
+      const assetTransforms = [];
+      dirtyAssetIds.forEach(id => {
+        const e = assetsMap.get(id);
+        if (!e || e.isNew) return;
+        assetTransforms.push({
+          id,
+          x_ft: round2(e.curX / FT),
+          y_ft: round2(e.curZ / FT),
+          rotation_deg: Math.round((((e.curRot % 360) + 360) % 360) * 10) / 10,
+        });
+      });
+      const newConnections = pipesList.filter(p => p.isNew).map(p => ({
+        from_asset_id: p.fromId,
+        to_asset_id: p.toId,
+        fluid_type: p.fluidType,
+        notes: p.notes || '',
+        waypoints: p.waypointsFt || [],
+      }));
+      const payload = {
+        action: 'save_layout',
+        save_nonce: Date.now(),
+        new_assets: Array.from(newAssetRecords.values()),
+        deleted_asset_ids: Array.from(deletedDbAssetIds),
+        asset_transforms: assetTransforms,
+        new_connections: newConnections,
+        deleted_connection_ids: Array.from(deletedDbPipeIds),
+      };
+      emitValue(payload);
+    });
+
+    // ---- Scene loader ----------------------------------------------------
+    const loader = new GLTFLoader();
+    const parseGlb = (b64) => new Promise((resolve, reject) => {
+      const bin = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+      loader.parse(bin.buffer, '', (gltf) => resolve(gltf.scene), reject);
+    });
+
+    function clearWorld() {
+      while (worldGroup.children.length) worldGroup.remove(worldGroup.children[0]);
+      while (pipeGroup.children.length) pipeGroup.remove(pipeGroup.children[0]);
+      clearOverlaysAndParticles();
+      clearGizmo();
+      clearDraft();
+      labelsDiv.innerHTML = '';
+      assetsMap.clear();
+      pickableAssetMeshes = [];
+      pipesList = [];
+      deletedDbPipeIds.clear();
+      deletedDbAssetIds.clear();
+      newAssetRecords.clear();
+      dirtyAssetIds.clear();
+      undoStack = [];
+      updateDirtyUI();
+    }
+
+    async function loadFacility(data) {
+      loadingEl.style.display = 'flex';
+      currentData = data;
+      clearWorld();
+
+      addType.innerHTML = (data.catalog || []).map(c => `<option value="${c.equipment_type}">${c.equipment_type}</option>`).join('');
+      addMat.innerHTML = (data.materials || ['Carbon Steel']).map(m => `<option value="${m}">${m}</option>`).join('');
+      const siteListEl = document.getElementById('siteOptions');
+      if (siteListEl) {
+        siteListEl.innerHTML = (data.sites || []).map(s => `<option value="${s}"></option>`).join('');
+      }
+
+      frameHeight = data.height || 650;
+      setFrameHeight(frameHeight);
+      resizeRenderer();
+
+      const xs = data.assets.length ? data.assets.map(a => a.x) : [0, 30];
+      const zs = data.assets.length ? data.assets.map(a => a.z) : [0, 20];
+      const padX0 = Math.min(...xs) - 12, padX1 = Math.max(...xs) + 12;
+      const padZ0 = Math.min(...zs) - 12, padZ1 = Math.max(...zs) + 12;
+      const padW = Math.max(24, padX1 - padX0);
+      const padD = Math.max(24, padZ1 - padZ0);
+      const padCx = (padX0 + padX1) / 2, padCz = (padZ0 + padZ1) / 2;
+
+      const ground = new THREE.Mesh(
+        new THREE.PlaneGeometry(padW * 1.4, padD * 1.4),
+        new THREE.MeshStandardMaterial({ color: 0xdbe2ea, roughness: 0.96, metalness: 0.0 })
+      );
+      ground.rotation.x = -Math.PI / 2;
+      ground.position.set(padCx, -0.02, padCz);
+      worldGroup.add(ground);
+
+      const gridSize = Math.ceil(Math.max(padW, padD) * 1.4 / 4) * 4;
+      const grid = new THREE.GridHelper(gridSize, Math.round(gridSize / 2), 0x94a3b8, 0xcbd5e1);
+      grid.position.set(padCx, -0.005, padCz);
+      worldGroup.add(grid);
+
+      parsedModelsCache = {};
+      await Promise.all(
+        Object.entries(data.models).map(async ([sig, b64]) => {
+          parsedModelsCache[sig] = await parseGlb(b64);
+        })
+      );
+
+      const worldBox = new THREE.Box3();
+      selectedId = data.highlightAssetId || null;
+
+      data.assets.forEach(a => {
+        const entry = spawnAssetEntry(a, false, null);
+        if (entry) worldBox.union(new THREE.Box3().setFromObject(entry.group));
+      });
+
+      // Load existing DB piping connections
+      (data.pipes || []).forEach(p => {
+        const item = {
+          key: `db_${p.id}`,
+          dbId: p.id,
+          fromId: p.from_asset_id,
+          toId: p.to_asset_id,
+          fluidType: p.fluid_type || 'Multiphase',
+          notes: p.notes || '',
+          waypointsFt: p.waypoints || [],
+          mesh: null,
+          curve: null,
+          bendUs: [],
+          isNew: false,
+          serverData: p,
+        };
+        pipesList.push(item);
+        rebuildSinglePipe(item);
+      });
+
+      const siteChanged = data.defaultSite !== lastDefaultSite;
+      if (!worldBox.isEmpty() && (!hasLoadedOnce || siteChanged)) {
+        const c = worldBox.getCenter(new THREE.Vector3());
+        const s = worldBox.getSize(new THREE.Vector3());
+        const maxD = Math.max(s.x, s.z, 12);
+        initialCamTarget.set(c.x, Math.max(1.5, s.y * 0.32), c.z);
+        initialCamPos.set(c.x + maxD * 0.42, Math.max(10, maxD * 0.42), c.z + maxD * 0.72);
+        camera.position.copy(initialCamPos);
+        controls.target.copy(initialCamTarget);
+        controls.update();
+      }
+      hasLoadedOnce = true;
+      lastDefaultSite = data.defaultSite;
+
+      applyVisualState(data);
+
+      if (currentMode === 'move' && selectedId !== null) {
+        attachGizmo(selectedId);
+        updateInspector();
+      }
+      loadingEl.style.display = 'none';
+      updateStatusHint();
+    }
+
+    // ---- Label projection & render loop ----------------------------------
+    const projVec = new THREE.Vector3();
+    function updateLabels() {
+      const w = canvas.parentElement.clientWidth || 800;
+      const h = canvas.parentElement.clientHeight || frameHeight;
+      assetsMap.forEach(entry => {
+        if (!entry.labelEl) return;
+        if (currentData && !currentData.showLabels) {
+          entry.labelEl.style.display = 'none';
+          return;
+        }
+        projVec.copy(entry.labelPos).project(camera);
+        if (projVec.z < -1 || projVec.z > 1) {
+          entry.labelEl.style.display = 'none';
+        } else {
+          entry.labelEl.style.display = 'block';
+          entry.labelEl.style.left = ((projVec.x * 0.5 + 0.5) * w) + 'px';
+          entry.labelEl.style.top = ((-projVec.y * 0.5 + 0.5) * h) + 'px';
+        }
+      });
+    }
+
+    window.addEventListener('resize', resizeRenderer);
+
+    window.addEventListener('message', (event) => {
+      if (!event.data || event.data.type !== 'streamlit:render') return;
+      const payload = event.data.args && event.data.args.payload;
+      if (!payload) return;
+      if (payload.layoutHash && payload.layoutHash === lastLayoutHash && hasLoadedOnce) {
+        if (payload.visualHash !== lastVisualHash) {
+          lastVisualHash = payload.visualHash;
+          lastStateHash = payload.stateHash || null;
+          applyVisualState(payload);
+        }
+        return;
+      }
+      lastLayoutHash = payload.layoutHash || null;
+      lastVisualHash = payload.visualHash || null;
+      lastStateHash = payload.stateHash || null;
+      loadFacility(payload);
+    });
+
+    (function animate(now) {
+      requestAnimationFrame(animate);
+      const dt = Math.min(0.08, Math.max(0.0, ((now || performance.now()) - lastFrameTime) / 1000));
+      lastFrameTime = now || performance.now();
+      if (particleMesh && particleSpecs.length > 0) {
+        for (let i = 0; i < particleSpecs.length; i++) {
+          const sp = particleSpecs[i];
+          sp.u = (sp.u + dt * sp.speed) % 1.0;
+          sp.curve.getPointAt(sp.u, _tmpPos);
+          _tmpMat.compose(_tmpPos, _tmpQuat, _tmpScale);
+          particleMesh.setMatrixAt(i, _tmpMat);
+        }
+        particleMesh.instanceMatrix.needsUpdate = true;
+      }
+      controls.update();
+      renderer.render(scene, camera);
+      updateLabels();
+    })();
+
+    // Handshake with Streamlit host
+    sendToStreamlit('streamlit:componentReady', { apiVersion: 1 });
+    setFrameHeight(frameHeight);
+  </script>
+</body>
+</html>

@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>2D Process Flow Diagram</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      background: #f8fafc; font-family: system-ui, -apple-system, Segoe UI, sans-serif;
+      overflow: auto;
+    }
+    #bar {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 6px 10px; background: #ffffff; border-bottom: 1px solid #cbd5e1;
+      font-size: 11.5px; color: #334155; position: sticky; top: 0; z-index: 10;
+    }
+    #bar .legend { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 3px; vertical-align: middle; }
+    svg { display: block; width: 100%; height: auto; min-height: 300px; }
+    .node-group { cursor: pointer; }
+    .node-group:hover .node-body { filter: brightness(0.96); }
+    .pipe-hit { cursor: pointer; fill: none; stroke: transparent; stroke-width: 14; }
+    .valve-btn { cursor: pointer; }
+    .valve-btn:hover circle { stroke-width: 2.5; }
+    @keyframes flowDash {
+      from { stroke-dashoffset: 24; }
+      to { stroke-dashoffset: 0; }
+    }
+    .flowing {
+      stroke-dasharray: 8 6;
+      animation: flowDash var(--spd, 1.4s) linear infinite;
+    }
+    .tag-title { font-size: 11px; font-weight: 700; fill: #0f172a; text-anchor: middle; }
+    .tag-sub { font-size: 9.5px; fill: #334155; text-anchor: middle; }
+    .pipe-lbl { font-size: 9px; font-weight: 600; fill: #0f172a; text-anchor: middle; }
+    .status-pill-txt { font-size: 8.5px; font-weight: 700; fill: #fff; text-anchor: middle; }
+  </style>
+</head>
+<body>
+  <div id="bar">
+    <div><b>2D P&amp;ID Schematic</b> • Tap any node/pipe to inspect • Tap any valve bowtie to open/close</div>
+    <div class="legend">
+      <span><i class="dot" style="background:#15803D"></i>Oil</span>
+      <span><i class="dot" style="background:#0284C7"></i>Water</span>
+      <span><i class="dot" style="background:#CA8A04"></i>Gas</span>
+      <span><i class="dot" style="background:#475569"></i>Multiphase</span>
+      <span><i class="dot" style="background:#DC2626"></i>Closed / Risk</span>
+    </div>
+  </div>
+  <div id="root"></div>
+
+  <script>
+    const NS = 'http://www.w3.org/2000/svg';
+    let lastHash = null;
+
+    function sendToStreamlit(type, data) {
+      window.parent.postMessage({ isStreamlitMessage: true, type, ...data }, '*');
+    }
+    function setFrameHeight(h) {
+      sendToStreamlit('streamlit:setFrameHeight', { height: h });
+    }
+    function emit(val) {
+      sendToStreamlit('streamlit:setComponentValue', { value: val });
+    }
+
+    function el(tag, attrs = {}, parent = null) {
+      const node = document.createElementNS(NS, tag);
+      for (const [k, v] of Object.entries(attrs)) {
+        node.setAttribute(k, String(v));
+      }
+      if (parent) parent.appendChild(node);
+      return node;
+    }
+
+    function drawSymbol(g, n) {
+      const stroke = n.selected ? '#2563eb' : n.status_color;
+      const sw = n.selected ? 3.2 : 2.0;
+      const fill = '#ffffff';
+      const t = n.type;
+
+      if (t === 'Well') {
+        el('polygon', { points: '-14,18 14,18 0,-18', fill: n.lift_type === 'ESP' ? '#e0f2fe' : '#f1f5f9', stroke, 'stroke-width': sw, class: 'node-body' }, g);
+        el('line', { x1: -10, y1: -4, x2: 10, y2: -4, stroke, 'stroke-width': 2 }, g);
+        if (n.lift_type === 'ESP') {
+          el('rect', { x: -24, y: -2, width: 10, height: 18, rx: 2, fill: '#0ea5e9', stroke: '#0369a1', 'stroke-width': 1 }, g);
+        }
+      } else if (t === 'Manifold') {
+        el('rect', { x: -30, y: -14, width: 60, height: 28, rx: 4, fill: '#e2e8f0', stroke, 'stroke-width': sw, class: 'node-body' }, g);
+        el('line', { x1: -24, y1: -5, x2: 24, y2: -5, stroke: '#0f766e', 'stroke-width': 2.5 }, g);
+        el('line', { x1: -24, y1: 6, x2: 24, y2: 6, stroke: '#475569', 'stroke-width': 2.5 }, g);
+      } else if (t.includes('Separator')) {
+        el('rect', { x: -34, y: -20, width: 68, height: 40, rx: 16, fill, stroke, 'stroke-width': sw, class: 'node-body' }, g);
+        // Live internal water/oil fill visual
+        const wc = Math.max(0, Math.min(100, n.water_cut_pct || 0));
+        const liqH = 22;
+        const wH = liqH * (wc / 100);
+        const oH = liqH - wH;
+        if (wH > 1) el('rect', { x: -24, y: 17 - wH, width: 48, height: wH, rx: 3, fill: '#38bdf8', opacity: 0.65 }, g);
+        if (oH > 1) el('rect', { x: -24, y: 17 - wH - oH, width: 48, height: oH, rx: 2, fill: '#92400e', opacity: 0.55 }, g);
+        el('line', { x1: 6, y1: 2, x2: 6, y2: 18, stroke: '#475569', 'stroke-width': 1.5 }, g); // weir
+      } else if (t === 'Storage Tank' || t === 'Gun Barrel') {
+        el('rect', { x: -24, y: -18, width: 48, height: 38, rx: 2, fill, stroke, 'stroke-width': sw, class: 'node-body' }, g);
+        if (!n.gas_blanketed) {
+          el('polyline', { points: '-24,-18 -8,-28 8,-28 24,-18', fill: 'none', stroke: '#d97706', 'stroke-dasharray': '3 2', 'stroke-width': 2 }, g);
+          el('text', { x: 0, y: -32, 'font-size': 8.5, fill: '#b45309', 'text-anchor': 'middle', 'font-weight': 700 }, g).textContent = 'O₂!';
+        } else {
+          el('polygon', { points: '-24,-18 0,-29 24,-18', fill: '#e2e8f0', stroke, 'stroke-width': sw }, g);
+        }
+        el('rect', { x: -22, y: 2, width: 44, height: 16, fill: t === 'Storage Tank' && n.water_cut_pct >= 50 ? '#38bdf8' : '#15803d', opacity: 0.55 }, g);
+      } else if (t === 'Transfer Pump') {
+        el('circle', { cx: 0, cy: 0, r: 17, fill: '#e0f2fe', stroke, 'stroke-width': sw, class: 'node-body' }, g);
+        el('polygon', { points: '-8,-10 12,0 -8,10', fill: '#0284c7' }, g);
+      } else if (t === 'Chemical Injection Skid') {
+        el('rect', { x: -16, y: -16, width: 32, height: 32, rx: 4, fill: '#fef9c3', stroke, 'stroke-width': sw, class: 'node-body' }, g);
+        el('text', { x: 0, y: 4, 'font-size': 10, fill: '#854d0e', 'text-anchor': 'middle', 'font-weight': 700 }, g).textContent = 'Inh';
+      } else if (t === 'Flare') {
+        el('polygon', { points: '-8,20 8,20 3,-16 -3,-16', fill: '#475569', stroke, 'stroke-width': sw, class: 'node-body' }, g);
+        el('path', { d: 'M0,-32 C7,-24 7,-17 0,-16 C-7,-17 -7,-24 0,-32 Z', fill: '#f97316', stroke: '#dc2626', 'stroke-width': 1 }, g);
+      } else if (t === 'Water Disposal (SWD)') {
+        el('rect', { x: -18, y: -14, width: 36, height: 28, rx: 6, fill: '#e0f2fe', stroke, 'stroke-width': sw, class: 'node-body' }, g);
+        el('path', { d: 'M0,-6 L0,8 M-6,2 L0,8 L6,2', fill: 'none', stroke: '#0369a1', 'stroke-width': 2.2 }, g);
+      } else {
+        el('rect', { x: -26, y: -15, width: 52, height: 30, rx: 6, fill: t === 'Gas Sales' ? '#fef9c3' : '#dcfce7', stroke, 'stroke-width': sw, class: 'node-body' }, g);
+      }
+    }
+
+    function render(data) {
+      const root = document.getElementById('root');
+      root.innerHTML = '';
+      setFrameHeight(data.frameHeight || 430);
+
+      const svg = el('svg', {
+        viewBox: `0 0 ${data.width} ${data.height}`,
+        role: 'img',
+        'aria-label': 'Interactive 2D oilfield process flow diagram with clickable valves',
+      }, root);
+
+      // Subtle schematic grid
+      const defs = el('defs', {}, svg);
+      const pat = el('pattern', { id: 'grid', width: 24, height: 24, patternUnits: 'userSpaceOnUse' }, defs);
+      el('path', { d: 'M 24 0 L 0 0 0 24', fill: 'none', stroke: '#e2e8f0', 'stroke-width': 0.8 }, pat);
+      el('rect', { width: data.width, height: data.height, fill: 'url(#grid)' }, svg);
+
+      const marker = el('marker', { id: 'arrow', markerWidth: 7, markerHeight: 7, refX: 6, refY: 3.5, orient: 'auto' }, defs);
+      el('path', { d: 'M0,0 L7,3.5 L0,7 z', fill: '#475569' }, marker);
+
+      const byId = new Map(data.nodes.map(n => [n.id, n]));
+
+      // Track parallel edges between same node pair to offset cleanly
+      const pairCount = new Map();
+      const pairSeen = new Map();
+      data.edges.forEach(e => {
+        const k = `${e.from_id}_${e.to_id}`;
+        pairCount.set(k, (pairCount.get(k) || 0) + 1);
+      });
+
+      // Draw edges first
+      data.edges.forEach(e => {
+        const s = byId.get(e.from_id);
+        const d = byId.get(e.to_id);
+        if (!s || !d) return;
+        const k = `${e.from_id}_${e.to_id}`;
+        const idx = pairSeen.get(k) || 0;
+        pairSeen.set(k, idx + 1);
+        const total = pairCount.get(k) || 1;
+        const offY = (idx - (total - 1) / 2) * 18;
+
+        const mx = (s.x + d.x) / 2;
+        const sy = s.y + offY;
+        const dy = d.y + offY;
+        const dPath = `M ${s.x + 24} ${sy} L ${mx} ${sy} L ${mx} ${dy} L ${d.x - 24} ${dy}`;
+        const active = e.valve_open && (e.oil_bpd + e.water_bpd + e.gas_mcfd > 0.1 || e.v_mix > 0.01);
+
+        // Selection halo
+        if (e.selected) {
+          el('path', { d: dPath, fill: 'none', stroke: '#93c5fd', 'stroke-width': 8, opacity: 0.75 }, svg);
+        }
+        // Main pipe line
+        const line = el('path', {
+          d: dPath,
+          fill: 'none',
+          stroke: e.color,
+          'stroke-width': e.selected ? 3.8 : 2.8,
+          'marker-end': 'url(#arrow)',
+          class: active ? 'flowing' : '',
+        }, svg);
+        if (active) {
+          const spd = Math.max(0.35, Math.min(2.6, 4.2 / Math.max(1.2, e.v_mix)));
+          line.style.setProperty('--spd', `${spd.toFixed(2)}s`);
+        }
+
+        // Wide click target for pipe selection
+        const hit = el('path', { d: dPath, class: 'pipe-hit' }, svg);
+        hit.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          emit({ action: 'select', kind: 'pipe', id: e.id, nonce: Date.now() });
+        });
+
+        // Inline clickable Valve Bowtie at path midpoint
+        const vx = mx;
+        const vy = (sy + dy) / 2;
+        const vg = el('g', { transform: `translate(${vx},${vy})`, class: 'valve-btn' }, svg);
+        el('circle', { r: 10.5, fill: e.valve_open ? '#dcfce7' : '#fee2e2', stroke: e.valve_open ? '#15803d' : '#b91c1c', 'stroke-width': 1.6 }, vg);
+        el('polygon', { points: '-6,-4.5 0,0 -6,4.5', fill: e.valve_open ? '#15803d' : '#b91c1c' }, vg);
+        el('polygon', { points: '6,-4.5 0,0 6,4.5', fill: e.valve_open ? '#15803d' : '#b91c1c' }, vg);
+        const vt = el('title', {}, vg);
+        vt.textContent = `${e.pipe_tag} (${e.valve_open ? 'OPEN' : 'CLOSED'}) — click to toggle valve`;
+        vg.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          emit({ action: 'toggle_valve', connection_id: e.id, valve_open: !e.valve_open, nonce: Date.now() });
+        });
+
+        // Compact pipe label chip
+        const lblText = data.experienceMode === 'Engineer'
+          ? `${e.pipe_tag} ${e.nps_in}" • ${e.v_mix}ft/s • ${e.cr_max}mpy`
+          : `${e.pipe_tag} (${e.valve_open ? (e.cr_max >= 20 ? 'HIGH' : `${e.nps_in}"`) : 'SHUT'})`;
+        const chipW = Math.max(54, lblText.length * 4.9);
+        el('rect', { x: vx - chipW / 2, y: vy - 24, width: chipW, height: 12, rx: 3, fill: 'rgba(255,255,255,0.9)', stroke: '#cbd5e1', 'stroke-width': 0.7 }, svg);
+        el('text', { x: vx, y: vy - 15, class: 'pipe-lbl' }, svg).textContent = lblText;
+      });
+
+      // Draw nodes on top
+      data.nodes.forEach(n => {
+        const g = el('g', { transform: `translate(${n.x},${n.y})`, class: 'node-group' }, svg);
+        if (n.selected) {
+          el('rect', { x: -46, y: -34, width: 92, height: 84, rx: 10, fill: '#dbeafe', stroke: '#2563eb', 'stroke-width': 1.5, opacity: 0.55 }, g);
+        }
+        drawSymbol(g, n);
+
+        // Tag + status badge + key telemetry
+        el('text', { x: 0, y: 31, class: 'tag-title' }, g).textContent = n.tag;
+        const sub = (n.oil_bpd + n.water_bpd + n.gas_mcfd > 0.1)
+          ? `${n.oil_bpd}o/${n.water_bpd}w/${n.gas_mcfd}g • ${n.pressure_psig}psi`
+          : `${n.pressure_psig} psi`;
+        el('text', { x: 0, y: 42, class: 'tag-sub' }, g).textContent = sub;
+
+        if (n.status !== 'Healthy' || data.experienceMode === 'Engineer') {
+          const pillTxt = n.status === 'Retire / Below t_min' ? 'BELOW tmin' : `${n.status.toUpperCase()} ${n.cr_mpy}`;
+          const pw = Math.max(46, pillTxt.length * 4.9);
+          el('rect', { x: -pw / 2, y: 46, width: pw, height: 11.5, rx: 5, fill: n.status_color }, g);
+          el('text', { x: 0, y: 54.5, class: 'status-pill-txt' }, g).textContent = pillTxt;
+        }
+
+        const nt = el('title', {}, g);
+        nt.textContent = `${n.tag} — ${n.name}\n${n.oil_bpd} oil / ${n.water_bpd} water bbl/d, ${n.gas_mcfd} Mcf/d gas\nP = ${n.pressure_psig} psig | CR = ${n.cr_mpy} mpy | RL = ${n.rl_str} (${n.status})`;
+        g.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          emit({ action: 'select', kind: 'asset', id: n.id, nonce: Date.now() });
+        });
+      });
+    }
+
+    window.addEventListener('message', (event) => {
+      if (!event.data || event.data.type !== 'streamlit:render') return;
+      const payload = event.data.args && event.data.args.payload;
+      if (!payload) return;
+      if (payload.stateHash && payload.stateHash === lastHash) return;
+      lastHash = payload.stateHash || null;
+      render(payload);
+    });
+
+    sendToStreamlit('streamlit:componentReady', { apiVersion: 1 });
+    setFrameHeight(430);
+  </script>
+</body>
+</html>

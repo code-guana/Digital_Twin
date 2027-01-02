@@ -1,0 +1,47 @@
+[
+  {
+    "name": "gun_barrel",
+    "glb": "gun_barrel.glb",
+    "glb_kb": 1632.2,
+    "nodes": 8,
+    "vertices": 36657,
+    "triangles": 38984,
+    "materials": 16
+  },
+  {
+    "name": "water_oil_tanks",
+    "glb": "water_oil_tanks.glb",
+    "glb_kb": 911.8,
+    "nodes": 6,
+    "vertices": 20838,
+    "triangles": 19712,
+    "materials": 18
+  },
+  {
+    "name": "tester_vessel",
+    "glb": "tester_vessel.glb",
+    "glb_kb": 902.9,
+    "nodes": 7,
+    "vertices": 19711,
+    "triangles": 21204,
+    "materials": 21
+  },
+  {
+    "name": "two_phase_separator",
+    "glb": "two_phase_separator.glb",
+    "glb_kb": 863.5,
+    "nodes": 7,
+    "vertices": 18709,
+    "triangles": 20760,
+    "materials": 17
+  },
+  {
+    "name": "three_phase_heater_treater",
+    "glb": "three_phase_heater_treater.glb",
+    "glb_kb": 1175.9,
+    "nodes": 9,
+    "vertices": 25816,
+    "triangles": 27668,
+    "materials": 23
+  }
+]

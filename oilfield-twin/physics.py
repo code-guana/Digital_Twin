@@ -37,6 +37,7 @@ WATER_WET_FLOOR_TYPES = {
     "Storage Tank",
     "Gun Barrel",
     "3-Phase Separator",
+    "Water Disposal (SWD)",
 }
 
 # Material general corrosion multipliers relative to bare Carbon Steel (1.0)
@@ -60,19 +61,28 @@ COATING_FACTORS: Dict[str, float] = {
 
 # Maximum screening inspection interval caps (years) by equipment family
 API_MAX_INTERVAL_YR: Dict[str, float] = {
-    "Well": 5.0,               # API 570 / flowline screening
-    "Storage Tank": 10.0,      # API 653 screening heuristic
-    "Gun Barrel": 10.0,        # API 653 / wash tank screening
-    "Test Separator": 10.0,    # API 510 screening
-    "Bulk Separator": 10.0,    # API 510 screening
-    "2-Phase Separator": 10.0, # API 510 screening
-    "3-Phase Separator": 10.0, # API 510 screening
+    "Well": 5.0,                    # API 570 / flowline screening
+    "Pipe": 5.0,                    # API 570 piping screening
+    "Manifold": 5.0,                # API 570 header screening
+    "Transfer Pump": 5.0,           # Mechanical / casing screening
+    "Choke / Heater": 5.0,          # Erosion / thermal screening
+    "Chemical Injection Skid": 10.0,
+    "Sales Oil (LACT)": 10.0,
+    "Gas Sales": 10.0,
+    "Flare": 10.0,
+    "Water Disposal (SWD)": 5.0,
+    "Storage Tank": 10.0,           # API 653 screening heuristic
+    "Gun Barrel": 10.0,             # API 653 / wash tank screening
+    "Test Separator": 10.0,         # API 510 screening
+    "Bulk Separator": 10.0,         # API 510 screening
+    "2-Phase Separator": 10.0,      # API 510 screening
+    "3-Phase Separator": 10.0,      # API 510 screening
 }
 
 
 @dataclass(frozen=True)
 class FluidConditions:
-    """Process and fluid chemistry snapshot for an oilfield asset."""
+    """Process and fluid chemistry snapshot for an oilfield asset or pipe."""
 
     equipment_type: str
     material: str
@@ -85,6 +95,20 @@ class FluidConditions:
     ph: float
     coating_status: str = "None"
     inhibitor_efficiency_pct: float = 0.0
+    # M1 flow, erosion, oxygen, elbow, stagnant/MIC & TOL condensation inputs
+    velocity_fps: float = 0.0
+    wall_shear_pa: float = 0.0
+    erosion_ratio: float = 0.0
+    sand_lb_per_1000bbl: float = 0.0
+    dissolved_o2_ppb: float = 0.0
+    gas_blanketed: bool = True
+    is_elbow: bool = False
+    elbow_count: int = 0
+    is_wet_gas_line: bool = False
+    ambient_temp_f: float = 74.0
+    is_shut_in: bool = False
+    is_pipe: bool = False
+    gas_mcfd: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -124,6 +148,18 @@ class CorrosionResult:
     modeled_cr_mm_yr: float
     formula_text: str
     alerts: List[MaterialRuleAlert] = field(default_factory=list)
+    # M1 extended audit fields (all defaulted for full backward compatibility)
+    f_flow: float = 1.0
+    f_elbow: float = 1.0
+    f_mic: float = 1.0
+    erosion_add_mpy: float = 0.0
+    o2_add_mpy: float = 0.0
+    elbow_cr_mpy: float = 0.0
+    tol_cr_mpy: float = 0.0
+    effective_o2_ppb: float = 0.0
+    mic_risk_level: str = "Low"
+    governing_mechanism: str = "Sweet CO₂"
+    why_red: List[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -244,11 +280,228 @@ def calc_h2s_factor_and_regime(
     return 0.85, ratio, "Sour-Dominated (H₂S)"
 
 
+def calc_flow_and_scale_factors(
+    temp_f: float,
+    ph: float,
+    wall_shear_pa: float = 0.0,
+) -> Tuple[float, float]:
+    """Compute (f_scale, f_flow) with high-shear FeCO3 scale stripping.
+
+    - Protective FeCO3 scale forms above 150 °F and pH >= 5.2, tapering down
+      to 0.30x, but high wall shear (15-35 Pa) strips that film back toward 1.0.
+    - Wall shear > 5 Pa gently enhances mass-transfer corrosion up to 1.45x.
+    """
+    base_scale = calc_scale_factor(temp_f, ph)
+    shear = max(0.0, wall_shear_pa)
+    if shear > 15.0 and base_scale < 1.0:
+        strip_frac = min(1.0, (shear - 15.0) / 20.0)
+        f_scale = round(base_scale + (1.0 - base_scale) * strip_frac, 3)
+    else:
+        f_scale = base_scale
+
+    if shear <= 5.0:
+        f_flow = 1.0
+    else:
+        f_flow = round(min(1.45, 1.0 + 0.45 * ((shear - 5.0) / 35.0)), 3)
+    return f_scale, f_flow
+
+
+def calc_erosion_add_mpy(
+    velocity_fps: float,
+    erosion_ratio: float,
+    sand_lb_per_1000bbl: float,
+    material: str,
+) -> float:
+    """Additional mechanical/erosion-corrosion rate from API 14E excess & sand."""
+    vel = max(0.0, velocity_fps)
+    er = max(0.0, erosion_ratio)
+    sand = max(0.0, sand_lb_per_1000bbl)
+    mat_res = 0.60 if material in {"Inconel 625", "Super Duplex 2507"} else (0.75 if material == "Duplex 2205" else 1.0)
+
+    vel_add = 0.0
+    if er > 0.80:
+        vel_add = min(25.0, ((er - 0.80) / 0.20) * 3.5) * mat_res
+
+    sand_add = 0.0
+    if sand > 0.0 and vel > 2.0:
+        sand_add = min(30.0, 0.045 * sand * ((vel / 5.0) ** 2)) * mat_res
+
+    return round(vel_add + sand_add, 3)
+
+
+def calc_oxygen_add_mpy(
+    dissolved_o2_ppb: float,
+    gas_blanketed: bool,
+    equipment_type: str,
+    material: str,
+    f_wc: float,
+    f_coating: float,
+    inhibitor_efficiency_pct: float,
+) -> Tuple[float, float]:
+    """Return (o2_add_mpy, effective_o2_ppb) for dissolved O2 ingress screening."""
+    eff_o2 = max(0.0, dissolved_o2_ppb)
+    if (not gas_blanketed) and equipment_type in {"Storage Tank", "Gun Barrel", "Water Disposal (SWD)"}:
+        eff_o2 = max(eff_o2, 200.0)
+
+    if eff_o2 < 20.0 or material != "Carbon Steel" or f_wc < 0.20:
+        return 0.0, round(eff_o2, 1)
+
+    # Filming inhibitors provide partial (~50%) protection against O2 depolarization
+    inhib_o2_mult = 1.0 - 0.50 * (min(95.0, max(0.0, inhibitor_efficiency_pct)) / 100.0)
+    raw = 2.5 * ((eff_o2 / 50.0) ** 0.55)
+    o2_mpy = min(35.0, raw) * f_wc * f_coating * inhib_o2_mult
+    return round(o2_mpy, 3), round(eff_o2, 1)
+
+
+def calc_mic_factor(
+    water_cut_pct: float,
+    equipment_type: str,
+    temp_f: float,
+    ph: float,
+    velocity_fps: float,
+    is_shut_in: bool,
+    is_pipe: bool,
+    material: str,
+) -> Tuple[float, str]:
+    """Stagnant under-deposit / MIC biological envelope screening."""
+    water_wet = water_cut_pct >= 20.0 or equipment_type in WATER_WET_FLOOR_TYPES
+    in_bio_window = 55.0 <= temp_f <= 145.0 and 5.0 <= ph <= 8.5
+    if not (water_wet and in_bio_window):
+        return 1.0, "Low"
+
+    is_stagnant = is_shut_in or (is_pipe and velocity_fps < 1.5)
+    is_low_flow_vessel = equipment_type in {"Storage Tank", "Gun Barrel", "Test Separator"}
+    if is_stagnant:
+        return (1.15 if material == "Carbon Steel" else 1.0), "High"
+    if is_low_flow_vessel:
+        return (1.08 if material == "Carbon Steel" else 1.0), "Moderate"
+    return 1.0, "Low"
+
+
+def calc_elbow_factor(
+    is_elbow: bool,
+    elbow_count: int,
+    velocity_fps: float,
+    erosion_ratio: float,
+    sand_lb_per_1000bbl: float,
+) -> float:
+    """Local bend/elbow outer-extrados erosion-corrosion intensification.
+
+    Smoothly ramps from 1.0x below 3.0 ft/s up to full bend intensification
+    around 10 ft/s (capped at 2.5x) so low-velocity liquid drains do not
+    show artificial erosion hotspots.
+    """
+    if not (is_elbow or elbow_count > 0) or velocity_fps <= 3.0:
+        return 1.0
+    vel_ramp = min(1.0, (velocity_fps - 3.0) / 7.0)
+    excess = 0.25 + 0.35 * min(2.0, max(0.0, erosion_ratio)) + min(0.50, max(0.0, sand_lb_per_1000bbl) / 40.0)
+    return round(min(2.50, 1.0 + vel_ramp * excess), 3)
+
+
+def calc_tol_condensation_mpy(
+    base_mpy: float,
+    cond: FluidConditions,
+    f_mat: float,
+    f_coating: float,
+) -> float:
+    """Top-of-line (TOL) wet-gas condensation screening rate (mpy)."""
+    applies = cond.equipment_type == "2-Phase Separator" or cond.is_wet_gas_line
+    delta_t = cond.temp_f - cond.ambient_temp_f
+    if not (applies and cond.gas_mcfd > 0.0 and cond.co2_mol_pct > 0.0 and delta_t >= 20.0):
+        return 0.0
+    cond_drive = min(1.5, delta_t / 60.0)
+    return round(max(0.0, base_mpy * 0.35 * cond_drive * f_mat * f_coating), 3)
+
+
+def build_why_red_chain(
+    cond: FluidConditions,
+    corr_summary: Dict[str, Any],
+    rl: Optional[RemainingLifeResult] = None,
+    upstream_note: str = "",
+) -> List[str]:
+    """Produce short, plain-English causal chain statements ("Why Is It Red?")."""
+    reasons: List[str] = []
+    if upstream_note:
+        reasons.append(upstream_note)
+
+    if cond.erosion_ratio >= 1.0:
+        reasons.append(
+            f"Velocity ({cond.velocity_fps:.1f} ft/s) exceeds API RP 14E erosional limit "
+            f"({cond.erosion_ratio * 100:.0f}%), accelerating wall loss by +{corr_summary['erosion_add_mpy']:.1f} mpy."
+        )
+    elif cond.sand_lb_per_1000bbl >= 5.0 and cond.velocity_fps > 3.0:
+        reasons.append(
+            f"Sand loading ({cond.sand_lb_per_1000bbl:.0f} lb/1,000 bbl) at {cond.velocity_fps:.1f} ft/s "
+            f"adds +{corr_summary['erosion_add_mpy']:.1f} mpy mechanical erosion."
+        )
+
+    if corr_summary["o2_add_mpy"] >= 1.0:
+        blanket_txt = "unblanketed tank/headspace" if not cond.gas_blanketed else "dissolved O₂ ingress"
+        reasons.append(
+            f"Oxygen ({corr_summary['effective_o2_ppb']:.0f} ppb from {blanket_txt}) adds "
+            f"+{corr_summary['o2_add_mpy']:.1f} mpy depolarization corrosion."
+        )
+
+    if corr_summary["f_flow"] > 1.05:
+        reasons.append(
+            f"Elevated wall shear ({cond.wall_shear_pa:.1f} Pa) raises flow-accelerated corrosion "
+            f"({corr_summary['f_flow']:.2f}×) and can strip protective FeCO₃ scale."
+        )
+
+    if corr_summary["f_elbow"] > 1.05 and corr_summary["elbow_cr_mpy"] >= 5.0:
+        reasons.append(
+            f"Detected pipe bend(s) amplify local rate to {corr_summary['elbow_cr_mpy']:.1f} mpy "
+            f"({corr_summary['f_elbow']:.2f}× straight pipe)."
+        )
+
+    if corr_summary["tol_cr_mpy"] >= 3.0:
+        reasons.append(
+            f"Wet-gas condensation drives ~{corr_summary['tol_cr_mpy']:.1f} mpy top-of-line (TOL) attack "
+            f"(ΔT = {cond.temp_f - cond.ambient_temp_f:.0f} °F cooling)."
+        )
+
+    if corr_summary["mic_risk_level"] == "High":
+        reasons.append(
+            "Low/stagnant water-wet flow inside the 55–145 °F biological window creates high under-deposit / MIC risk."
+        )
+
+    if corr_summary["p_h2s_psia"] >= 0.05 and cond.material in {"Carbon Steel", "Duplex 2205", "Super Duplex 2507"}:
+        reasons.append(
+            f"Sour gas partial pressure (P_H2S = {corr_summary['p_h2s_psia']:.3f} psia) triggers NACE MR0175 / SSC review."
+        )
+
+    if corr_summary["modeled_cr_mpy"] >= 10.0:
+        reasons.append(
+            f"Combined corrosion rate reached {corr_summary['modeled_cr_mpy']:.1f} mpy (high loss rate)."
+        )
+
+    if rl is not None:
+        if rl.status == "Retire / Below t_min":
+            reasons.append(
+                f"Current wall ({rl.current_thk_in:.3f} in.) is at or below minimum required ({rl.min_thk_in:.3f} in.)."
+            )
+        elif rl.remaining_life_yr is not None and rl.status in {"Critical", "Watch"}:
+            reasons.append(
+                f"At {rl.governing_cr_mpy:.1f} mpy governing rate, remaining life is {rl.remaining_life_yr:.1f} yr ({rl.status})."
+            )
+
+    if not reasons:
+        reasons.append("Operating within normal screening envelope — no elevated damage drivers active.")
+    return reasons
+
+
 def evaluate_material_rules(
     cond: FluidConditions,
     p_h2s_psia: float,
     modeled_cr_mpy: float,
     regime: str,
+    erosion_add_mpy: float = 0.0,
+    o2_add_mpy: float = 0.0,
+    effective_o2_ppb: float = 0.0,
+    mic_risk_level: str = "Low",
+    tol_cr_mpy: float = 0.0,
+    elbow_cr_mpy: float = 0.0,
+    f_elbow: float = 1.0,
 ) -> List[MaterialRuleAlert]:
     """Evaluate transparent material-selection and localized-damage screening rules."""
     alerts: List[MaterialRuleAlert] = []
@@ -405,11 +658,138 @@ def evaluate_material_rules(
             )
         )
 
+    # M1 Flow / API RP 14E / Sand Erosion
+    if cond.erosion_ratio >= 1.0:
+        alerts.append(
+            MaterialRuleAlert(
+                severity="critical",
+                code="API_14E_EROSION",
+                title="API RP 14E Erosional Velocity Exceeded",
+                detail=(
+                    f"Mixture velocity is {cond.velocity_fps:.1f} ft/s ({cond.erosion_ratio * 100:.0f}% of Ve). "
+                    "Protective films may strip rapidly; consider larger line size or choking back rate."
+                ),
+            )
+        )
+    elif cond.erosion_ratio >= 0.80:
+        alerts.append(
+            MaterialRuleAlert(
+                severity="warning",
+                code="API_14E_WATCH",
+                title="Approaching API RP 14E Limit",
+                detail=(
+                    f"Mixture velocity ({cond.velocity_fps:.1f} ft/s) is at {cond.erosion_ratio * 100:.0f}% of erosional limit."
+                ),
+            )
+        )
+
+    if cond.sand_lb_per_1000bbl >= 5.0 and cond.velocity_fps > 3.0 and erosion_add_mpy >= 1.0:
+        alerts.append(
+            MaterialRuleAlert(
+                severity="warning" if erosion_add_mpy < 5.0 else "critical",
+                code="SAND_EROSION",
+                title="Sand / Solids Erosion Active",
+                detail=(
+                    f"{cond.sand_lb_per_1000bbl:.1f} lb/1,000 bbl sand at {cond.velocity_fps:.1f} ft/s adds "
+                    f"~{erosion_add_mpy:.1f} mpy wear. Check choke, elbows & inlet diverters."
+                ),
+            )
+        )
+
+    # M1 Dissolved O2 ingress
+    if not cond.gas_blanketed and cond.equipment_type in {"Storage Tank", "Gun Barrel", "Water Disposal (SWD)"}:
+        alerts.append(
+            MaterialRuleAlert(
+                severity="warning",
+                code="NO_GAS_BLANKET",
+                title="Gas Blanket Missing / Open Vent",
+                detail=(
+                    f"No gas blanket on {cond.equipment_type}; screening assumes ≥ {effective_o2_ppb:.0f} ppb O₂ ingress."
+                ),
+            )
+        )
+    if o2_add_mpy >= 2.0:
+        alerts.append(
+            MaterialRuleAlert(
+                severity="critical" if o2_add_mpy >= 6.0 else "warning",
+                code="O2_INGRESS",
+                title="Dissolved O₂ Corrosion Active",
+                detail=(
+                    f"Effective O₂ = {effective_o2_ppb:.0f} ppb adds ~{o2_add_mpy:.1f} mpy to bare/partially coated Carbon Steel "
+                    "(high pitting risk). Restore gas blanketing or evaluate oxygen scavenger."
+                ),
+            )
+        )
+    elif cond.material == "316L SS" and effective_o2_ppb >= 50.0 and cond.chloride_ppm >= 1_000.0:
+        alerts.append(
+            MaterialRuleAlert(
+                severity="warning",
+                code="O2_CL_PITTING",
+                title="O₂ + Chloride Pitting Risk (316L SS)",
+                detail=(
+                    f"O₂ ({effective_o2_ppb:.0f} ppb) combined with Cl⁻ ({cond.chloride_ppm:,.0f} ppm) elevates crevice/pitting risk."
+                ),
+            )
+        )
+
+    # M1 Bend / elbow intensification
+    if f_elbow > 1.05 and elbow_cr_mpy >= 8.0:
+        alerts.append(
+            MaterialRuleAlert(
+                severity="warning" if elbow_cr_mpy < 15.0 else "critical",
+                code="ELBOW_HOTSPOT",
+                title="Elbow Erosion-Corrosion Hotspot",
+                detail=(
+                    f"Outer bend wall rate estimated at {elbow_cr_mpy:.1f} mpy ({f_elbow:.2f}× straight pipe). "
+                    "Target UT scanning on bend extrados."
+                ),
+            )
+        )
+
+    # M1 Stagnant / MIC risk
+    if mic_risk_level == "High":
+        alerts.append(
+            MaterialRuleAlert(
+                severity="warning",
+                code="MIC_UNDER_DEPOSIT",
+                title="High Stagnant / Under-Deposit & MIC Risk",
+                detail=(
+                    f"Stagnant/low-velocity water-wet service ({cond.velocity_fps:.1f} ft/s) at {cond.temp_f:.0f} °F, pH {cond.ph:.1f}. "
+                    "Flush dead-legs and monitor biocide/SRB counts."
+                ),
+            )
+        )
+    elif mic_risk_level == "Moderate":
+        alerts.append(
+            MaterialRuleAlert(
+                severity="info",
+                code="MIC_WATCH",
+                title="Under-Deposit / MIC Awareness",
+                detail=(
+                    f"Low-flow vessel inside biological window ({cond.temp_f:.0f} °F, pH {cond.ph:.1f}). Maintain solids blowdown & sampling."
+                ),
+            )
+        )
+
+    # M1 Top-of-line (TOL) condensation
+    if tol_cr_mpy >= 3.0:
+        alerts.append(
+            MaterialRuleAlert(
+                severity="warning",
+                code="TOL_CONDENSATION",
+                title="Top-of-Line (TOL) Condensation Corrosion",
+                detail=(
+                    f"Wet-gas cooling (ΔT = {cond.temp_f - cond.ambient_temp_f:.0f} °F) yields ~{tol_cr_mpy:.1f} mpy screening rate "
+                    "at 12 o'clock crown. Check insulation or volatile/batch inhibitor."
+                ),
+            )
+        )
+
     return alerts
 
 
 def calculate_corrosion(cond: FluidConditions) -> CorrosionResult:
-    """Compute transparent CO2/H2S screening corrosion rate and factor breakdown."""
+    """Compute transparent CO2/H2S/flow/O2/MIC/TOL screening corrosion rate & breakdown."""
     p_abs, p_co2_psia, p_co2_bar, p_h2s_psia = compute_partial_pressures(
         cond.pressure_psig, cond.co2_mol_pct, cond.h2s_ppm
     )
@@ -419,12 +799,22 @@ def calculate_corrosion(cond: FluidConditions) -> CorrosionResult:
     base_mpy = base_mm_yr * MPY_PER_MMYR
 
     f_ph = calc_ph_factor(cond.ph)
-    f_scale = calc_scale_factor(cond.temp_f, cond.ph)
+    f_scale, f_flow = calc_flow_and_scale_factors(cond.temp_f, cond.ph, cond.wall_shear_pa)
     f_wc, water_wet_override = calc_water_cut_factor(
         cond.water_cut_pct, cond.equipment_type
     )
     f_cl = calc_chloride_factor(cond.chloride_ppm, cond.material)
     f_h2s, co2_h2s_ratio, regime = calc_h2s_factor_and_regime(p_co2_psia, p_h2s_psia)
+    f_mic, mic_risk_level = calc_mic_factor(
+        cond.water_cut_pct,
+        cond.equipment_type,
+        cond.temp_f,
+        cond.ph,
+        cond.velocity_fps,
+        cond.is_shut_in,
+        cond.is_pipe,
+        cond.material,
+    )
 
     f_mat = MATERIAL_GENERAL_FACTORS.get(cond.material, 1.0)
     f_coating = COATING_FACTORS.get(cond.coating_status, 1.0)
@@ -438,19 +828,91 @@ def calculate_corrosion(cond: FluidConditions) -> CorrosionResult:
         base_mpy = 1.5 * min(5.0, (p_h2s_psia / 0.05) ** 0.35)
         base_mm_yr = base_mpy / MPY_PER_MMYR
 
-    modeled_cr_mpy = (
-        base_mpy * f_ph * f_scale * f_wc * f_cl * f_h2s * f_mat * f_mitigation
+    electrochem_mpy = (
+        base_mpy * f_ph * f_scale * f_wc * f_cl * f_h2s * f_flow * f_mic * f_mat * f_mitigation
     )
-    modeled_cr_mpy = round(max(0.0, modeled_cr_mpy), 3)
+
+    erosion_add_mpy = calc_erosion_add_mpy(
+        cond.velocity_fps, cond.erosion_ratio, cond.sand_lb_per_1000bbl, cond.material
+    )
+    o2_add_mpy, eff_o2_ppb = calc_oxygen_add_mpy(
+        cond.dissolved_o2_ppb,
+        cond.gas_blanketed,
+        cond.equipment_type,
+        cond.material,
+        f_wc,
+        f_coating,
+        cond.inhibitor_efficiency_pct,
+    )
+
+    modeled_cr_mpy = round(max(0.0, electrochem_mpy + erosion_add_mpy + o2_add_mpy), 3)
     modeled_cr_mm_yr = round(modeled_cr_mpy / MPY_PER_MMYR, 4)
 
+    f_elbow = calc_elbow_factor(
+        cond.is_elbow, cond.elbow_count, cond.velocity_fps, cond.erosion_ratio, cond.sand_lb_per_1000bbl
+    )
+    elbow_cr_mpy = round(modeled_cr_mpy * f_elbow, 3)
+    tol_cr_mpy = calc_tol_condensation_mpy(base_mpy, cond, f_mat, f_coating)
+
+    # Identify governing mechanism clearly for operators & engineers
+    mech_scores = [
+        ("Erosion / API 14E", erosion_add_mpy),
+        ("Dissolved O₂ Ingress", o2_add_mpy),
+        ("Top-of-Line (TOL)", tol_cr_mpy if tol_cr_mpy > modeled_cr_mpy else 0.0),
+        ("Sour / H₂S" if regime.startswith("Sour") else "Sweet CO₂", electrochem_mpy),
+    ]
+    top_mech, top_val = max(mech_scores, key=lambda kv: kv[1])
+    if modeled_cr_mpy < 1.0 and tol_cr_mpy < 1.0:
+        governing_mechanism = "Low / Benign"
+    elif f_elbow > 1.25 and elbow_cr_mpy >= modeled_cr_mpy + 3.0:
+        governing_mechanism = f"{top_mech} + Elbow Wear"
+    else:
+        governing_mechanism = top_mech
+
+    add_terms = ""
+    if erosion_add_mpy > 0.0 or o2_add_mpy > 0.0:
+        add_terms = f" + {erosion_add_mpy:.2f} (erosion) + {o2_add_mpy:.2f} (O₂)"
+
     formula_text = (
-        f"CR = {base_mpy:.2f} (base) × {f_ph:.2f} (pH) × {f_scale:.2f} (scale) "
+        f"CR = [{base_mpy:.2f} (base) × {f_ph:.2f} (pH) × {f_scale:.2f} (scale) "
         f"× {f_wc:.2f} (WC) × {f_cl:.2f} (Cl⁻) × {f_h2s:.2f} (H₂S) "
-        f"× {f_mat:.2f} (mat) × {f_mitigation:.3f} (coat×inhib) = {modeled_cr_mpy:.2f} mpy"
+        f"× {f_flow:.2f} (flow) × {f_mic:.2f} (MIC) × {f_mat:.2f} (mat) "
+        f"× {f_mitigation:.3f} (coat×inhib)]{add_terms} = {modeled_cr_mpy:.2f} mpy"
+    )
+    if f_elbow > 1.0:
+        formula_text += f" | Elbow: {elbow_cr_mpy:.2f} mpy ({f_elbow:.2f}×)"
+    if tol_cr_mpy > 0.0:
+        formula_text += f" | TOL: {tol_cr_mpy:.2f} mpy"
+
+    alerts = evaluate_material_rules(
+        cond,
+        p_h2s_psia,
+        modeled_cr_mpy,
+        regime,
+        erosion_add_mpy=erosion_add_mpy,
+        o2_add_mpy=o2_add_mpy,
+        effective_o2_ppb=eff_o2_ppb,
+        mic_risk_level=mic_risk_level,
+        tol_cr_mpy=tol_cr_mpy,
+        elbow_cr_mpy=elbow_cr_mpy,
+        f_elbow=f_elbow,
     )
 
-    alerts = evaluate_material_rules(cond, p_h2s_psia, modeled_cr_mpy, regime)
+    why_red = build_why_red_chain(
+        cond,
+        {
+            "erosion_add_mpy": erosion_add_mpy,
+            "o2_add_mpy": o2_add_mpy,
+            "effective_o2_ppb": eff_o2_ppb,
+            "f_flow": f_flow,
+            "f_elbow": f_elbow,
+            "elbow_cr_mpy": elbow_cr_mpy,
+            "tol_cr_mpy": tol_cr_mpy,
+            "mic_risk_level": mic_risk_level,
+            "p_h2s_psia": p_h2s_psia,
+            "modeled_cr_mpy": modeled_cr_mpy,
+        },
+    )
 
     return CorrosionResult(
         p_abs_psia=round(p_abs, 2),
@@ -476,6 +938,17 @@ def calculate_corrosion(cond: FluidConditions) -> CorrosionResult:
         modeled_cr_mm_yr=modeled_cr_mm_yr,
         formula_text=formula_text,
         alerts=alerts,
+        f_flow=f_flow,
+        f_elbow=f_elbow,
+        f_mic=f_mic,
+        erosion_add_mpy=erosion_add_mpy,
+        o2_add_mpy=o2_add_mpy,
+        elbow_cr_mpy=elbow_cr_mpy,
+        tol_cr_mpy=tol_cr_mpy,
+        effective_o2_ppb=eff_o2_ppb,
+        mic_risk_level=mic_risk_level,
+        governing_mechanism=governing_mechanism,
+        why_red=why_red,
     )
 
 
@@ -588,7 +1061,92 @@ def conditions_from_asset(asset: Dict[str, Any]) -> FluidConditions:
         ph=float(asset["ph"]),
         coating_status=str(asset.get("coating_status", "None") or "None"),
         inhibitor_efficiency_pct=float(asset.get("inhibitor_efficiency_pct", 0.0) or 0.0),
+        sand_lb_per_1000bbl=float(asset.get("sand_lb_per_1000bbl", 0.0) or 0.0),
+        dissolved_o2_ppb=float(asset.get("dissolved_o2_ppb", 0.0) or 0.0),
+        gas_blanketed=bool(int(asset.get("gas_blanketed", 1) if asset.get("gas_blanketed") is not None else 1)),
+        is_shut_in=bool(int(asset.get("is_shut_in", 0) or 0)),
+        gas_mcfd=float(asset.get("gas_mcfd", float(asset.get("gas_mmscfd", 0.0) or 0.0) * 1000.0) or 0.0),
     )
+
+
+def calculate_pipe_corrosion(
+    material: str,
+    pressure_psig: float,
+    temp_f: float,
+    water_cut_pct: float,
+    co2_mol_pct: float,
+    h2s_ppm: float,
+    chloride_ppm: float,
+    ph: float,
+    velocity_fps: float,
+    wall_shear_pa: float,
+    erosion_ratio: float,
+    current_thk_in: float,
+    min_thk_in: float,
+    coating_status: str = "None",
+    inhibitor_efficiency_pct: float = 0.0,
+    sand_lb_per_1000bbl: float = 0.0,
+    dissolved_o2_ppb: float = 0.0,
+    elbow_count: int = 0,
+    is_wet_gas_line: bool = False,
+    is_shut_in: bool = False,
+    gas_mcfd: float = 0.0,
+    ambient_temp_f: float = 74.0,
+) -> Tuple[CorrosionResult, RemainingLifeResult]:
+    """Evaluate pipe straight + elbow corrosion and API 570 remaining life."""
+    cond = FluidConditions(
+        equipment_type="Pipe",
+        material=material,
+        pressure_psig=pressure_psig,
+        temp_f=temp_f,
+        water_cut_pct=water_cut_pct,
+        co2_mol_pct=co2_mol_pct,
+        h2s_ppm=h2s_ppm,
+        chloride_ppm=chloride_ppm,
+        ph=ph,
+        coating_status=coating_status,
+        inhibitor_efficiency_pct=inhibitor_efficiency_pct,
+        velocity_fps=velocity_fps,
+        wall_shear_pa=wall_shear_pa,
+        erosion_ratio=erosion_ratio,
+        sand_lb_per_1000bbl=sand_lb_per_1000bbl,
+        dissolved_o2_ppb=dissolved_o2_ppb,
+        gas_blanketed=True,
+        is_elbow=elbow_count > 0,
+        elbow_count=elbow_count,
+        is_wet_gas_line=is_wet_gas_line,
+        ambient_temp_f=ambient_temp_f,
+        is_shut_in=is_shut_in,
+        is_pipe=True,
+        gas_mcfd=gas_mcfd,
+    )
+    corr = calculate_corrosion(cond)
+    # Use worst-case elbow rate for conservative pipe remaining life when elbows exist
+    gov_cr = max(corr.modeled_cr_mpy, corr.elbow_cr_mpy, corr.tol_cr_mpy)
+    rl = calculate_remaining_life(
+        current_thk_in=current_thk_in,
+        min_thk_in=min_thk_in,
+        governing_cr_mpy=gov_cr,
+        equipment_type="Pipe",
+    )
+    why = build_why_red_chain(
+        cond,
+        {
+            "erosion_add_mpy": corr.erosion_add_mpy,
+            "o2_add_mpy": corr.o2_add_mpy,
+            "effective_o2_ppb": corr.effective_o2_ppb,
+            "f_flow": corr.f_flow,
+            "f_elbow": corr.f_elbow,
+            "elbow_cr_mpy": corr.elbow_cr_mpy,
+            "tol_cr_mpy": corr.tol_cr_mpy,
+            "mic_risk_level": corr.mic_risk_level,
+            "p_h2s_psia": corr.p_h2s_psia,
+            "modeled_cr_mpy": corr.modeled_cr_mpy,
+        },
+        rl=rl,
+    )
+    corr = CorrosionResult(**{**corr.__dict__, "why_red": why})
+    return corr, rl
 
 
 def evaluate_asset(

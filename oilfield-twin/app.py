@@ -18,6 +18,8 @@ import streamlit as st
 
 import db_config
 import multiphysics_3d
+import network_solver
+import pfd_viewer
 import physics
 import threejs_viewer
 
@@ -133,18 +135,110 @@ def _build_fleet_dataframe(
 
 
 def _sync_facility_state(sites: List[str]) -> List[str]:
-    """Keep selected_facilities valid and auto-include newly created facilities."""
+    """Keep selected_facilities valid; default first load to ESP Pad when present."""
     known = set(st.session_state.get("known_facilities", []))
     if "selected_facilities" not in st.session_state:
-        st.session_state["selected_facilities"] = list(sites)
+        if db_config.ESP_DEMO_SITE in sites:
+            st.session_state["selected_facilities"] = [db_config.ESP_DEMO_SITE]
+        else:
+            st.session_state["selected_facilities"] = list(sites)
     else:
         current = [s for s in st.session_state["selected_facilities"] if s in sites]
         newly_added = [s for s in sites if s not in known]
-        # Auto-include newly created facilities so users see them right away
         merged = current + [s for s in newly_added if s not in current]
         st.session_state["selected_facilities"] = merged
     st.session_state["known_facilities"] = list(sites)
     return list(st.session_state["selected_facilities"])
+
+
+def _ensure_ui_state() -> None:
+    """Initialize M2 session-state keys in one predictable place."""
+    st.session_state.setdefault("experience_mode", "Operator")
+    st.session_state.setdefault("nav_page", "3D Facility View")
+    st.session_state.setdefault("selected_entity", None)
+    st.session_state.setdefault("what_if_asset_overrides", {})
+    st.session_state.setdefault("what_if_pipe_overrides", {})
+    st.session_state.setdefault("last_threejs_select_nonce", None)
+    st.session_state.setdefault("last_pfd_nonce", None)
+    st.session_state.setdefault("last_layout_save_nonce", None)
+
+
+def _clear_what_if() -> None:
+    st.session_state["what_if_asset_overrides"] = {}
+    st.session_state["what_if_pipe_overrides"] = {}
+
+
+def _save_what_if_to_db(all_assets: List[Dict[str, Any]]) -> Dict[str, int]:
+    """Persist active What-If asset and pipe overrides into the database."""
+    a_ov: Dict[int, Dict[str, Any]] = st.session_state.get("what_if_asset_overrides", {})
+    p_ov: Dict[int, Dict[str, Any]] = st.session_state.get("what_if_pipe_overrides", {})
+    by_id = {int(a["id"]): a for a in all_assets}
+    n_a = 0
+    n_p = 0
+    for aid, patch in a_ov.items():
+        if aid in by_id:
+            merged = dict(by_id[aid])
+            merged.update(patch)
+            db_config.update_asset(aid, merged)
+            n_a += 1
+    for cid, patch in p_ov.items():
+        db_config.update_connection(cid, patch)
+        n_p += 1
+    _clear_what_if()
+    return {"assets": n_a, "pipes": n_p}
+
+
+def _apply_live_overrides(
+    assets: List[Dict[str, Any]],
+    connections: List[Dict[str, Any]],
+) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    a_ov: Dict[int, Dict[str, Any]] = st.session_state.get("what_if_asset_overrides", {})
+    p_ov: Dict[int, Dict[str, Any]] = st.session_state.get("what_if_pipe_overrides", {})
+    eff_assets = []
+    for a in assets:
+        aid = int(a["id"])
+        if aid in a_ov:
+            row = dict(a)
+            row.update(a_ov[aid])
+            eff_assets.append(row)
+        else:
+            eff_assets.append(a)
+    eff_conns = []
+    for c in connections:
+        cid = int(c["id"])
+        if cid in p_ov:
+            row = dict(c)
+            row.update(p_ov[cid])
+            eff_conns.append(row)
+        else:
+            eff_conns.append(c)
+    return eff_assets, eff_conns
+
+
+def _jump_to_asset_simulator(asset_id: int) -> None:
+    st.session_state["sim_asset_id"] = int(asset_id)
+    st.session_state["nav_page"] = "Asset Twin & Simulator"
+
+
+def _select_walkthrough_step(
+    all_assets: List[Dict[str, Any]],
+    connections: List[Dict[str, Any]],
+    kind: str,
+    tag: str,
+    contour_preset: Optional[str] = None,
+) -> None:
+    st.session_state["selected_facilities"] = [db_config.ESP_DEMO_SITE]
+    if kind == "asset":
+        match = next((a for a in all_assets if a["tag"] == tag), None)
+        if match:
+            st.session_state["selected_entity"] = {"kind": "asset", "id": int(match["id"])}
+    else:
+        match_c = next((c for c in connections if str(c.get("pipe_tag", "")) == tag), None)
+        if match_c:
+            st.session_state["selected_entity"] = {"kind": "pipe", "id": int(match_c["id"])}
+    if contour_preset:
+        st.session_state["op_contour_preset"] = contour_preset
+        st.session_state["eng_contour_mode"] = threejs_viewer.OPERATOR_PRESET_MAP.get(contour_preset, contour_preset)
 
 
 def _set_facilities_cb(target: List[str]) -> None:
@@ -160,12 +254,12 @@ def _render_facility_quick_bar(all_assets: List[Dict[str, Any]], key_prefix: str
     selected = list(st.session_state.get("selected_facilities", sites))
     is_all = len(selected) == len(sites)
 
-    btn_cols = st.columns([1.2] + [1.0] * len(sites))
+    btn_cols = st.columns([1.0] + [1.1] * len(sites))
     btn_cols[0].button(
         f"All ({len(all_assets)})",
         key=f"{key_prefix}_fac_all",
         type="primary" if is_all else "secondary",
-        use_container_width=True,
+        width="stretch",
         on_click=_set_facilities_cb,
         args=(list(sites),),
     )
@@ -175,15 +269,26 @@ def _render_facility_quick_bar(all_assets: List[Dict[str, Any]], key_prefix: str
             f"{site} ({counts[site]})",
             key=f"{key_prefix}_fac_{idx}",
             type="primary" if is_single else "secondary",
-            use_container_width=True,
+            width="stretch",
             on_click=_set_facilities_cb,
             args=([site],),
         )
 
 
 def _render_sidebar(assets: List[Dict[str, Any]]) -> tuple[str, List[Dict[str, Any]], List[str]]:
-    st.sidebar.title("🛢️ Oilfield Digital Twin")
-    st.sidebar.caption("Transparent screening model • US oilfield units")
+    st.sidebar.title("Oilfield Digital Twin")
+    st.sidebar.caption("Fluid simulator + corrosion screening • US oilfield units")
+
+    exp_mode = st.sidebar.segmented_control(
+        "Experience Mode",
+        options=["Operator", "Engineer"],
+        key="experience_mode",
+        width="stretch",
+        help="Operator shows plain-language presets & risk stories; Engineer unlocks all 7 contour fields, equations & hydraulic tables.",
+    )
+    if not exp_mode:
+        exp_mode = "Operator"
+        st.session_state["experience_mode"] = "Operator"
 
     cfg = db_config.get_db_config_info()
     if cfg["backend"] == "turso":
@@ -202,20 +307,21 @@ def _render_sidebar(assets: List[Dict[str, Any]]) -> tuple[str, List[Dict[str, A
         help="Pick one facility to focus on a single pad, or select multiple to compare side by side.",
     )
     fb1, fb2 = st.sidebar.columns(2)
-    fb1.button("All", use_container_width=True, on_click=_set_facilities_cb, args=(list(sites),))
-    fb2.button("Clear", use_container_width=True, on_click=_set_facilities_cb, args=([],))
+    fb1.button("All", width="stretch", on_click=_set_facilities_cb, args=(list(sites),))
+    fb2.button("Clear", width="stretch", on_click=_set_facilities_cb, args=([],))
 
     st.sidebar.divider()
     page = st.sidebar.radio(
         "Navigate",
         [
-            "Fleet Overview",
             "3D Facility View",
+            "Fleet Overview",
             "Asset Twin & Simulator",
             "Manage Assets",
             "Knowledge Wiki",
             "Database & Equations",
         ],
+        key="nav_page",
     )
 
     st.sidebar.divider()
@@ -234,8 +340,10 @@ def _render_sidebar(assets: List[Dict[str, Any]]) -> tuple[str, List[Dict[str, A
     st.sidebar.divider()
     with st.sidebar.expander("Maintenance"):
         confirm_reset = st.checkbox("Confirm reset to demo data", key="confirm_reset_cb")
-        if st.button("Reset Demo Data", disabled=not confirm_reset, use_container_width=True):
+        if st.button("Reset Demo Data", disabled=not confirm_reset, width="stretch"):
             db_config.reset_demo_data()
+            _clear_what_if()
+            st.session_state["selected_entity"] = None
             st.session_state.pop("selected_facilities", None)
             st.session_state.pop("known_facilities", None)
             st.success("Demo facilities re-seeded.")
@@ -384,20 +492,290 @@ def _render_fleet_overview(
         st.dataframe(alert_df, use_container_width=True, hide_index=True)
 
 
+def _render_why_red_card(title: str, reasons: List[str], status: str) -> None:
+    """Plain-English causal chain card explaining risk drivers."""
+    with st.container(border=True):
+        badge_map = {
+            "Retire / Below t_min": ":material/dangerous: BELOW t_min",
+            "Critical": ":material/error: CRITICAL",
+            "Watch": ":material/warning: WATCH",
+            "Healthy": ":material/check_circle: HEALTHY",
+        }
+        st.markdown(f"**{title}** — {badge_map.get(status, status)}")
+        for r in reasons:
+            st.markdown(f"- {r}")
+
+
+def _render_docked_inspector(
+    selected_entity: Optional[Dict[str, Any]],
+    eff_assets: List[Dict[str, Any]],
+    eff_conns: List[Dict[str, Any]],
+    solution: network_solver.FacilitySolution,
+    experience_mode: str,
+) -> None:
+    """Right-hand live Inspector drawer for whichever vessel or pipe is selected."""
+    if not selected_entity:
+        st.subheader("Inspector")
+        st.info(
+            "Click any **vessel** or **pipe** in the 3D scene (or 2D PFD) to inspect flow, pressure, stress, corrosion, and **Why Is It Red?**, or test What-If changes safely.",
+            icon=":material/touch_app:",
+        )
+        s = solution.summary
+        with st.container(border=True):
+            st.caption("Live network mass balance")
+            st.metric("Oil / Water / Gas In", f"{s.total_oil_produced_bpd:,.0f} / {s.total_water_produced_bpd:,.0f} bbl/d", delta=f"{s.total_gas_produced_mcfd:,.0f} Mcf/d gas", delta_color="off")
+            st.metric("Worst Pipe / Vessel", f"{s.worst_pipe_tag or '—'} ({s.worst_pipe_cr_mpy:.1f} mpy)", delta=f"Vessel: {s.worst_vessel_tag or '—'} ({s.worst_vessel_cr_mpy:.1f} mpy)", delta_color="off")
+            st.caption(f"Mass-balance error: **{s.mass_balance_error_pct:.3f}%** • Active warnings: **{s.warning_count}**")
+        return
+
+    kind = selected_entity.get("kind")
+    eid = int(selected_entity["id"])
+    a_ov: Dict[int, Dict[str, Any]] = st.session_state.setdefault("what_if_asset_overrides", {})
+    p_ov: Dict[int, Dict[str, Any]] = st.session_state.setdefault("what_if_pipe_overrides", {})
+
+    if kind == "pipe":
+        conn = next((c for c in eff_conns if int(c["id"]) == eid), None)
+        ps = solution.pipes.get(eid)
+        if conn is None or ps is None:
+            st.info("Selected pipe is not in the active filter.")
+            return
+
+        st.subheader(f":material/linear_scale: {ps.pipe_tag}")
+        st.caption(f"{ps.from_tag} → {ps.to_tag} • {ps.design_phase}")
+
+        v_open = st.toggle(
+            "Valve Open (allow flow)",
+            value=bool(ps.valve_open),
+            key=f"insp_valve_{eid}",
+        )
+        nps_opts = db_config.PIPE_NPS_OPTIONS
+        cur_nps = float(conn.get("nps_in", 4.0) or 4.0)
+        nps_idx = min(range(len(nps_opts)), key=lambda i: abs(nps_opts[i] - cur_nps))
+        sched_opts = db_config.PIPE_SCHEDULES
+        cur_sched = str(conn.get("schedule", "SCH 40") or "SCH 40")
+        sched_idx = sched_opts.index(cur_sched) if cur_sched in sched_opts else 1
+        mat_opts = db_config.MATERIALS
+        cur_mat = str(conn.get("material", "Carbon Steel") or "Carbon Steel")
+        mat_idx = mat_opts.index(cur_mat) if cur_mat in mat_opts else 0
+
+        pc1, pc2 = st.columns(2)
+        new_nps = pc1.selectbox("Pipe NPS (in.)", nps_opts, index=nps_idx, key=f"insp_nps_{eid}")
+        new_sched = pc2.selectbox("Schedule", sched_opts, index=sched_idx, key=f"insp_sch_{eid}")
+        new_mat = st.selectbox("Pipe Material", mat_opts, index=mat_idx, key=f"insp_pmat_{eid}")
+        new_inhib = st.slider("Line Inhibitor Eff (%)", 0.0, 95.0, float(conn.get("inhibitor_efficiency_pct", 0.0) or 0.0), 5.0, key=f"insp_pinh_{eid}")
+
+        patch: Dict[str, Any] = {}
+        if bool(v_open) != bool(int(conn.get("valve_open", 1) if conn.get("valve_open") is not None else 1)):
+            patch["valve_open"] = 1 if v_open else 0
+        if abs(float(new_nps) - cur_nps) > 0.01:
+            patch["nps_in"] = float(new_nps)
+        if new_sched != cur_sched:
+            patch["schedule"] = new_sched
+        if new_mat != cur_mat:
+            patch["material"] = new_mat
+        if abs(float(new_inhib) - float(conn.get("inhibitor_efficiency_pct", 0.0) or 0.0)) > 0.1:
+            patch["inhibitor_efficiency_pct"] = float(new_inhib)
+        if patch:
+            existing = dict(p_ov.get(eid, {}))
+            existing.update(patch)
+            p_ov[eid] = existing
+            st.rerun()
+
+        h = ps.hydraulics
+        m1, m2 = st.columns(2)
+        m1.metric("Flow (O / W)", f"{ps.stream.oil_bpd:,.0f} / {ps.stream.water_bpd:,.0f} bbl/d", delta=f"{ps.stream.gas_mcfd:,.0f} Mcf/d gas", delta_color="off")
+        m2.metric("Pressure", f"{h.p_in_psig:.1f} → {h.p_out_psig:.1f} psig", delta=f"ΔP {h.dp_total_psi:.2f} psi", delta_color="off")
+        m3, m4 = st.columns(2)
+        m3.metric("Velocity", f"{h.v_mix_fps:.1f} ft/s", delta=f"{h.erosion_ratio * 100:.0f}% API 14E", delta_color="inverse" if h.erosion_ratio >= 0.85 else "off")
+        m4.metric("Straight / Elbow CR", f"{ps.corrosion.modeled_cr_mpy:.1f} / {ps.corrosion.elbow_cr_mpy:.1f} mpy", delta=ps.remaining_life.status, delta_color="off")
+
+        _render_why_red_card("Why Is It Red?", ps.corrosion.why_red, ps.remaining_life.status)
+
+        if experience_mode == "Engineer":
+            with st.container(border=True):
+                st.caption("Engineering hydraulic & stress breakdown")
+                st.write(f"**Flow regime:** {h.flow_regime} | **Elbows detected:** {h.path.elbow_count} | **Length:** {h.path.length_ft:.1f} ft")
+                st.write(f"**Re:** {h.reynolds_num:,.0f} | **f:** {h.friction_factor:.4f} | **Wall shear:** {h.wall_shear_pa:.2f} Pa")
+                st.write(f"**Barlow VM stress:** {h.von_mises_stress_psi:,.0f} psi ({h.stress_utilization_pct:.1f}% allow) | **B31.3 t_min:** {h.geom.b313_min_thk_in:.3f} in.")
+                if ps.corrosion.tol_cr_mpy > 0:
+                    st.write(f"**TOL condensation:** {ps.corrosion.tol_cr_mpy:.1f} mpy")
+                st.code(ps.corrosion.formula_text, language="text")
+        if ps.network_warnings:
+            for w in ps.network_warnings:
+                st.warning(w)
+        return
+
+    # Asset / Vessel Inspector
+    asset = next((a for a in eff_assets if int(a["id"]) == eid), None)
+    ns = solution.nodes.get(eid)
+    if asset is None or ns is None:
+        st.info("Selected vessel is not in the active filter.")
+        return
+
+    st.subheader(f":material/precision_manufacturing: {asset['tag']}")
+    st.caption(f"{asset['name']} • {asset['equipment_type']} ({asset['material']})")
+
+    eq_type = str(asset["equipment_type"])
+    k1, k2 = st.columns(2)
+    k1.metric("Status / RL", ns.remaining_life.status, delta=_format_rl(ns.remaining_life.remaining_life_yr), delta_color="off")
+    k2.metric("Modeled CR", f"{ns.corrosion.modeled_cr_mpy:.1f} mpy", delta=ns.corrosion.governing_mechanism, delta_color="off")
+
+    st.button(
+        "Open Deep 3D Cutaway & Full Simulator",
+        icon=":material/open_in_new:",
+        type="primary",
+        width="stretch",
+        key=f"jump_sim_{eid}",
+        on_click=_jump_to_asset_simulator,
+        args=(eid,),
+    )
+
+    patch_a: Dict[str, Any] = {}
+    if eq_type == "Well":
+        st.markdown("**Live What-If Well Production**")
+        input_style = "Oil / Water / Gas"
+        if experience_mode == "Engineer":
+            input_style = st.segmented_control(
+                "Input basis", ["Oil / Water / Gas", "Liquid + WC%"], default="Oil / Water / Gas", key=f"insp_basis_{eid}"
+            ) or "Oil / Water / Gas"
+
+        cur_oil = float(asset.get("oil_bpd", 0.0) or 0.0)
+        cur_wat = float(asset.get("water_bpd", 0.0) or 0.0)
+        cur_gas = float(asset.get("gas_mcfd", 0.0) or 0.0)
+        cur_p = float(asset.get("pressure_psig", 200.0) or 200.0)
+        cur_sand = float(asset.get("sand_lb_per_1000bbl", 0.0) or 0.0)
+        cur_si = bool(int(asset.get("is_shut_in", 0) or 0))
+
+        shut_in = st.toggle("Shut-in well", value=cur_si, key=f"insp_si_{eid}")
+        if input_style == "Oil / Water / Gas":
+            wc1, wc2 = st.columns(2)
+            new_oil = wc1.number_input("Oil (bbl/d)", 0.0, 50000.0, cur_oil, 50.0, key=f"insp_oil_{eid}")
+            new_wat = wc2.number_input("Water (bbl/d)", 0.0, 100000.0, cur_wat, 50.0, key=f"insp_wat_{eid}")
+            wc3, wc4 = st.columns(2)
+            new_gas = wc3.number_input("Gas (Mcf/d)", 0.0, 100000.0, cur_gas, 50.0, key=f"insp_gas_{eid}")
+            new_p = wc4.number_input("Tubing P (psig)", 0.0, 3000.0, cur_p, 10.0, key=f"insp_tp_{eid}")
+        else:
+            cur_liq = cur_oil + cur_wat
+            cur_wc = (cur_wat / cur_liq * 100.0) if cur_liq > 0 else 0.0
+            wc1, wc2 = st.columns(2)
+            liq_in = wc1.number_input("Total Liquid (bbl/d)", 0.0, 150000.0, cur_liq, 50.0, key=f"insp_liq_{eid}")
+            wc_in = wc2.slider("Water Cut (%)", 0.0, 100.0, cur_wc, 1.0, key=f"insp_wcp_{eid}")
+            new_oil = round(liq_in * (1.0 - wc_in / 100.0), 2)
+            new_wat = round(liq_in * (wc_in / 100.0), 2)
+            wc3, wc4 = st.columns(2)
+            new_gas = wc3.number_input("Gas (Mcf/d)", 0.0, 100000.0, cur_gas, 50.0, key=f"insp_gas2_{eid}")
+            new_p = wc4.number_input("Tubing P (psig)", 0.0, 3000.0, cur_p, 10.0, key=f"insp_tp2_{eid}")
+
+        new_sand = st.slider("Sand (lb / 1,000 bbl)", 0.0, 80.0, cur_sand, 1.0, key=f"insp_sand_{eid}")
+        tot_liq = new_oil + new_wat
+        wc_disp = (new_wat / tot_liq * 100.0) if tot_liq > 0 else 0.0
+        gor_disp = f"{new_gas * 1000.0 / new_oil:,.0f} scf/bbl" if new_oil > 0 else "—"
+        st.caption(f"Total liquid: **{tot_liq:,.0f} bbl/d** • WC: **{wc_disp:.1f}%** • Gas: **{new_gas / 1000.0:.2f} MMscf/d** • GOR: **{gor_disp}**")
+
+        if shut_in != cur_si:
+            patch_a["is_shut_in"] = 1 if shut_in else 0
+        if abs(new_oil - cur_oil) > 0.1:
+            patch_a["oil_bpd"] = float(new_oil)
+        if abs(new_wat - cur_wat) > 0.1:
+            patch_a["water_bpd"] = float(new_wat)
+        if abs(new_gas - cur_gas) > 0.1:
+            patch_a["gas_mcfd"] = float(new_gas)
+        if abs(new_oil - cur_oil) > 0.1 or abs(new_wat - cur_wat) > 0.1:
+            patch_a["flow_bpd"] = float(tot_liq)
+            patch_a["water_cut_pct"] = round(wc_disp, 2)
+        if abs(new_gas - cur_gas) > 0.1:
+            patch_a["gas_mmscfd"] = round(new_gas / 1000.0, 4)
+        if abs(new_p - cur_p) > 0.1:
+            patch_a["pressure_psig"] = float(new_p)
+        if abs(new_sand - cur_sand) > 0.1:
+            patch_a["sand_lb_per_1000bbl"] = float(new_sand)
+    else:
+        if eq_type in {"Storage Tank", "Gun Barrel", "Water Disposal (SWD)"}:
+            cur_bl = bool(int(asset.get("gas_blanketed", 1) if asset.get("gas_blanketed") is not None else 1))
+            new_bl = st.toggle("Gas Blanket Intact (blocks O₂)", value=cur_bl, key=f"insp_bl_{eid}")
+            cur_o2 = float(asset.get("dissolved_o2_ppb", 0.0) or 0.0)
+            new_o2 = st.slider("Dissolved O₂ (ppb)", 0.0, 1000.0, cur_o2, 25.0, key=f"insp_o2_{eid}")
+            if new_bl != cur_bl:
+                patch_a["gas_blanketed"] = 1 if new_bl else 0
+            if abs(new_o2 - cur_o2) > 0.5:
+                patch_a["dissolved_o2_ppb"] = float(new_o2)
+        if eq_type in {"Chemical Injection Skid"} or experience_mode == "Engineer":
+            cur_inh = float(asset.get("inhibitor_efficiency_pct", 0.0) or 0.0)
+            new_inh = st.slider("Inhibitor Efficiency (%)", 0.0, 95.0, cur_inh, 5.0, key=f"insp_inh_{eid}")
+            if abs(new_inh - cur_inh) > 0.1:
+                patch_a["inhibitor_efficiency_pct"] = float(new_inh)
+        if eq_type in {"Transfer Pump", "Choke / Heater"}:
+            cur_dp = float(asset.get("delta_p_psig", 0.0) or 0.0)
+            lbl = "Pump Boost +ΔP (psi)" if eq_type == "Transfer Pump" else "Choke Drop −ΔP (psi)"
+            new_dp = st.number_input(lbl, 0.0, 1500.0, abs(cur_dp), 10.0, key=f"insp_dp_{eid}")
+            if abs(new_dp - abs(cur_dp)) > 0.1:
+                patch_a["delta_p_psig"] = float(new_dp)
+
+    if patch_a:
+        existing_a = dict(a_ov.get(eid, {}))
+        existing_a.update(patch_a)
+        a_ov[eid] = existing_a
+        st.rerun()
+
+    if ns.sizing is not None:
+        sz = ns.sizing
+        with st.container(border=True):
+            res_txt = f"{sz.residence_time_min:.1f} min" if sz.residence_time_min is not None else "Idle"
+            st.caption(f"Separator sizing check — **{sz.status}**")
+            st.write(f"Residence time: **{res_txt}** (target {sz.target_min_res_min:.0f}–{sz.target_max_res_min:.0f} min) • Gas load: **{sz.gas_capacity_pct:.0f}%** • Sand: **{sz.sand_lb_day:.1f} lb/d**")
+            for note in sz.notes:
+                st.caption(note)
+
+    _render_why_red_card("Why Is It Red?", ns.corrosion.why_red, ns.remaining_life.status)
+
+    if experience_mode == "Engineer":
+        with st.container(border=True):
+            st.caption("Process & corrosion chemistry")
+            st.write(f"**Inlet:** {ns.stream_in.oil_bpd:,.0f} oil / {ns.stream_in.water_bpd:,.0f} H₂O / {ns.stream_in.gas_mcfd:,.0f} Mcf @ {ns.stream_in.pressure_psig:.1f} psig")
+            st.write(f"**P_CO₂:** {ns.corrosion.p_co2_psia:.2f} psia | **P_H₂S:** {ns.corrosion.p_h2s_psia:.4f} psia | **O₂:** {ns.corrosion.effective_o2_ppb:.0f} ppb | **Inhib:** {ns.stream_out.inhibitor_efficiency_pct:.0f}%")
+            st.code(ns.corrosion.formula_text, language="text")
+
+
 def _render_3d_facility_view(
     filtered_assets: List[Dict[str, Any]],
     all_assets: List[Dict[str, Any]],
     evaluations: Dict[int, tuple[physics.CorrosionResult, physics.RemainingLifeResult, Optional[tuple[float, float, str, str]]]],
     connections: List[Dict[str, Any]],
     selected_sites: List[str],
+    solution: network_solver.FacilitySolution,
+    eff_all_assets: List[Dict[str, Any]],
+    eff_connections: List[Dict[str, Any]],
 ) -> None:
-    st.header("3D Facility Digital Twin View (Three.js + .glb)")
+    exp_mode = str(st.session_state.get("experience_mode", "Operator"))
+    st.header("3D Facility Fluid & Corrosion Twin")
     st.caption(
-        "Authentic parametric PBR oilfield models generated via `vessels/build_vessels.py` "
-        "(zero Blender required on server) and rendered interactively in Three.js."
+        "Live steady-state multiphase flow, per-vertex contour heatmaps across pipes & vessels, and synced 2D P&ID schematic."
     )
 
     _render_facility_quick_bar(all_assets, "view3d")
+
+    # Active What-If override banner
+    n_ov_a = len(st.session_state.get("what_if_asset_overrides", {}))
+    n_ov_p = len(st.session_state.get("what_if_pipe_overrides", {}))
+    if n_ov_a + n_ov_p > 0:
+        wb1, wb2, wb3 = st.columns([2.6, 0.9, 1.1])
+        wb1.warning(f"Active What-If preview ({n_ov_a} vessel(s), {n_ov_p} pipe(s) modified) — database untouched.")
+        if wb2.button("Reset What-If", width="stretch", icon=":material/restart_alt:"):
+            _clear_what_if()
+            st.rerun()
+        if wb3.button("Save What-If to DB", type="primary", width="stretch", icon=":material/save:"):
+            saved = _save_what_if_to_db(all_assets)
+            st.toast(f"Saved {saved['assets']} vessel(s) and {saved['pipes']} pipe(s) to database.")
+            st.rerun()
+
+    # Guided ESP Walkthrough (anchored on ESP Pad — Flow to Sales)
+    if any(a["site"] == db_config.ESP_DEMO_SITE for a in all_assets):
+        with st.expander("Guided ESP walkthrough (4 quick steps)", expanded=(exp_mode == "Operator" and db_config.ESP_DEMO_SITE in selected_sites)):
+            wc = st.columns(4)
+            wc[0].button("1. ESP-101 (400/1200/800)", width="stretch", on_click=_select_walkthrough_step, args=(all_assets, connections, "asset", "ESP-101", "Flow Path"))
+            wc[1].button("2. FL-E101 Elbow Hotspots", width="stretch", on_click=_select_walkthrough_step, args=(all_assets, connections, "pipe", "FL-E101", "Risk Hotspots"))
+            wc[2].button("3. MAN-E1 Valve Diverter", width="stretch", on_click=_select_walkthrough_step, args=(all_assets, connections, "pipe", "FL-E102", "Flow Path"))
+            wc[3].button("4. TK-E1 O₂ Ingress", width="stretch", on_click=_select_walkthrough_step, args=(all_assets, connections, "asset", "TK-E1", "Risk Hotspots"))
 
     all_sites = sorted({a["site"] for a in all_assets})
     default_site = selected_sites[0] if len(selected_sites) == 1 else (
@@ -406,176 +784,193 @@ def _render_3d_facility_view(
 
     if not filtered_assets:
         st.info(
-            "No vessels shown for the active facility filter — click a facility button above, "
-            "or use **+ Add Vessel** inside the 3D toolbar to place equipment."
+            "No vessels shown for the active facility filter — click a facility button above, or use **+ Add Vessel** inside the 3D toolbar."
         )
 
-    c1, c2, c3, c4 = st.columns([1.4, 1.3, 0.75, 0.75])
-    color_by = c1.selectbox(
-        "Color Mode",
-        [
-            "Realistic PBR + Status Rings",
-            "Risk Status Tint",
-            "Corrosion Rate Tint",
-            "Material Alerts Tint",
-        ],
-    )
-    focus_options: Dict[str, Optional[Dict[str, Any]]] = {"(Show All Equally)": None}
-    for a in filtered_assets:
-        focus_options[f"{a['tag']} — {a['name']}"] = a
-    sel_focus_label = c2.selectbox("Highlight / Inspect Asset", list(focus_options.keys()))
-    sel_asset = focus_options[sel_focus_label]
-    show_piping = c3.checkbox("Show Piping", value=True)
-    show_labels = c4.checkbox("Show Tag Labels", value=True)
+    # Role-gated compact overlay toolbar
+    bar1, bar2, bar3, bar4 = st.columns([1.4, 1.5, 0.7, 0.75], vertical_alignment="bottom")
+    layout_mode = bar1.segmented_control(
+        "Workspace Layout",
+        ["3D View", "Split 3D + 2D PFD", "2D PFD"],
+        default="3D View",
+        key="facility_layout_mode",
+        width="stretch",
+    ) or "3D View"
+
+    custom_bounds: Optional[tuple[float, float]] = None
+    if exp_mode == "Operator":
+        preset = bar2.segmented_control(
+            "Overlay Preset",
+            list(threejs_viewer.OPERATOR_PRESET_MAP.keys()),
+            default="Flow Path",
+            key="op_contour_preset",
+            width="stretch",
+        ) or "Flow Path"
+        contour_mode = threejs_viewer.OPERATOR_PRESET_MAP[preset]
+        animate_flow = True
+        show_hotspots = True
+    else:
+        contour_mode = bar2.selectbox(
+            "Contour Field",
+            threejs_viewer.CONTOUR_MODES,
+            key="eng_contour_mode",
+        )
+        animate_flow = True
+        show_hotspots = True
+
+    show_piping = bar3.checkbox("Piping", value=True, key="chk_show_piping")
+    show_labels = bar4.checkbox("Tags", value=True, key="chk_show_labels")
+
+    if exp_mode == "Engineer":
+        ec1, ec2, ec3, ec4 = st.columns([0.9, 0.9, 0.8, 0.8], vertical_alignment="bottom")
+        animate_flow = ec1.checkbox("Animate flow particles", value=True, key="eng_anim_flow")
+        show_hotspots = ec2.checkbox("Show elbow hotspots", value=True, key="eng_hotspots")
+        use_custom = ec3.checkbox("Custom scale bounds", value=False, key="eng_use_bounds")
+        if use_custom:
+            b_lo = st.number_input("Scale Min", value=0.0, step=5.0, key="eng_scale_min")
+            b_hi = st.number_input("Scale Max", value=100.0, step=10.0, key="eng_scale_max")
+            if b_hi > b_lo:
+                custom_bounds = (float(b_lo), float(b_hi))
+        if ec4.button("Clear Selection", width="stretch"):
+            st.session_state["selected_entity"] = None
+            st.rerun()
 
     glb_cache: Dict[str, bytes] = st.session_state.setdefault("threejs_glb_cache", {})
+    sel_entity = st.session_state.get("selected_entity")
 
-    scene_col, info_col = st.columns([2.4, 1.0])
-
+    scene_col, info_col = st.columns([2.35, 1.05])
     with scene_col:
-        edit_result = threejs_viewer.render_facility_scene(
-            assets=filtered_assets,
-            evaluations=evaluations,
-            glb_cache=glb_cache,
-            connections=connections,
-            color_by=color_by,
-            show_piping=show_piping,
-            show_labels=show_labels,
-            highlight_asset_id=int(sel_asset["id"]) if sel_asset is not None else None,
-            default_site=default_site,
-            sites=all_sites,
-            height=660,
-        )
+        if layout_mode in {"3D View", "Split 3D + 2D PFD"}:
+            view_h = 460 if layout_mode == "Split 3D + 2D PFD" else 650
+            comp_evt = threejs_viewer.render_facility_scene(
+                assets=filtered_assets,
+                evaluations=evaluations,
+                glb_cache=glb_cache,
+                connections=eff_connections,
+                color_by=contour_mode,
+                show_piping=show_piping,
+                show_labels=show_labels,
+                default_site=default_site,
+                sites=all_sites,
+                height=view_h,
+                solution=solution,
+                animate_flow=animate_flow,
+                show_hotspots=show_hotspots,
+                custom_bounds=custom_bounds,
+                selected_entity=sel_entity,
+                experience_mode=exp_mode,
+            )
+            if isinstance(comp_evt, dict):
+                if comp_evt.get("action") == "select":
+                    nonce = comp_evt.get("nonce")
+                    if nonce and st.session_state.get("last_threejs_select_nonce") != nonce:
+                        st.session_state["last_threejs_select_nonce"] = nonce
+                        st.session_state["selected_entity"] = {"kind": comp_evt["kind"], "id": int(comp_evt["id"])}
+                        st.rerun()
+                elif comp_evt.get("save_nonce"):
+                    nonce = comp_evt["save_nonce"]
+                    if st.session_state.get("last_layout_save_nonce") != nonce:
+                        summary = db_config.apply_layout_edits(
+                            asset_transforms=comp_evt.get("asset_transforms", []),
+                            new_connections=comp_evt.get("new_connections", []),
+                            deleted_connection_ids=comp_evt.get("deleted_connection_ids", []),
+                            new_assets=comp_evt.get("new_assets", []),
+                            deleted_asset_ids=comp_evt.get("deleted_asset_ids", []),
+                        )
+                        st.session_state["last_layout_save_nonce"] = nonce
+                        st.toast(
+                            f"Saved to DB: +{summary['added_assets']} / -{summary['deleted_assets']} vessel(s), "
+                            f"{summary['moved']} moved/rotated, +{summary['added']} / -{summary['deleted']} pipe(s)."
+                        )
+                        st.rerun()
 
-        if isinstance(edit_result, dict) and edit_result.get("save_nonce"):
-            nonce = edit_result["save_nonce"]
-            if st.session_state.get("last_layout_save_nonce") != nonce:
-                summary = db_config.apply_layout_edits(
-                    asset_transforms=edit_result.get("asset_transforms", []),
-                    new_connections=edit_result.get("new_connections", []),
-                    deleted_connection_ids=edit_result.get("deleted_connection_ids", []),
-                    new_assets=edit_result.get("new_assets", []),
-                    deleted_asset_ids=edit_result.get("deleted_asset_ids", []),
-                )
-                st.session_state["last_layout_save_nonce"] = nonce
-                st.toast(
-                    f"Saved to DB: +{summary['added_assets']} / -{summary['deleted_assets']} vessel(s), "
-                    f"{summary['moved']} moved/rotated, +{summary['added']} / -{summary['deleted']} pipe(s)."
-                )
-                st.rerun()
+        if layout_mode in {"Split 3D + 2D PFD", "2D PFD"}:
+            pfd_h = 370 if layout_mode == "Split 3D + 2D PFD" else 560
+            pfd_evt = pfd_viewer.render_pfd_schematic(
+                assets=filtered_assets,
+                connections=eff_connections,
+                solution=solution,
+                contour_mode=contour_mode,
+                selected_entity=sel_entity,
+                experience_mode=exp_mode,
+                height=pfd_h,
+            )
+            if isinstance(pfd_evt, dict) and pfd_evt.get("nonce"):
+                nonce = pfd_evt["nonce"]
+                if st.session_state.get("last_pfd_nonce") != nonce:
+                    st.session_state["last_pfd_nonce"] = nonce
+                    if pfd_evt.get("action") == "select":
+                        st.session_state["selected_entity"] = {"kind": pfd_evt["kind"], "id": int(pfd_evt["id"])}
+                        st.rerun()
+                    elif pfd_evt.get("action") == "toggle_valve":
+                        cid = int(pfd_evt["connection_id"])
+                        p_ov = st.session_state.setdefault("what_if_pipe_overrides", {})
+                        existing = dict(p_ov.get(cid, {}))
+                        existing["valve_open"] = 1 if pfd_evt["valve_open"] else 0
+                        p_ov[cid] = existing
+                        st.rerun()
 
         st.caption(
-            "**3D Toolbar:** `View` (orbit/hover) • `Move / Rotate` (X–Y plane drag, elevation locked, cyan ring rotate) • "
-            "`Connect A → B` • `Draw Pipe` • `Delete Pipe` • `+ Add Vessel` (ghost placement on pad) • "
-            "`Delete Vessel` • `Undo` • `Save to DB`"
+            "Phase beads: **Green** = Oil • **Blue** = Water • **Yellow** = Gas • **Red disc** = Closed valve • **Orange/Red sphere** = Elbow hotspot"
         )
 
-        if color_by in {"Realistic PBR + Status Rings", "Risk Status Tint"}:
-            st.caption("Legend: Teal = Healthy (>5 yr) • Amber = Watch (2–5 yr) • Red = Critical (<2 yr) • Dark Red = Retire / Below t_min")
-        elif color_by == "Material Alerts Tint":
-            st.caption("Legend: Magenta = Critical Alert (e.g., Cl⁻-SCC / FRP temp / high CR) • Amber = Warning • Blue = No Crit/Warn Alert")
-        else:
-            st.caption("Legend: Teal = Low Governing CR • Amber = Moderate • Red = Highest CR in current filter")
-
     with info_col:
-        if sel_asset is not None:
-            aid = int(sel_asset["id"])
-            corr, rl, meas = evaluations[aid]
-            st.subheader(f"{sel_asset['tag']}")
-            st.caption(f"{sel_asset['name']} • {sel_asset['equipment_type']}")
-            st.metric("Status", rl.status)
-            st.metric("Modeled CR", f"{corr.modeled_cr_mpy:.2f} mpy")
-            if meas is not None:
-                st.metric("Measured CR", f"{meas[0]:.2f} mpy")
-            st.metric("Remaining Life", _format_rl(rl.remaining_life_yr))
-            st.write(f"**Material:** {sel_asset['material']} ({sel_asset['coating_status']} coat)")
-            st.write(
-                f"**3D Layout:** `({sel_asset.get('x_ft', 0):.0f}, {sel_asset.get('y_ft', 0):.0f}, {sel_asset.get('z_ft', 0):.0f}) ft` "
-                f"| Ø `{sel_asset.get('diameter_ft', 6):.1f}` × `{sel_asset.get('length_ft', 16):.1f}` ft "
-                f"({sel_asset.get('orientation', 'horizontal')})"
-            )
-            sel_glb, sel_model_key = _get_asset_glb(sel_asset)
-            st.download_button(
-                f"Download {sel_asset['tag']}.glb ({len(sel_glb) / 1024:.0f} KB)",
-                data=sel_glb,
-                file_name=f"{sel_asset['tag']}_{sel_model_key}.glb",
-                mime="model/gltf-binary",
-                use_container_width=True,
-            )
-            if corr.alerts:
-                st.markdown("**Alerts**")
-                for a in sorted(corr.alerts, key=lambda x: ALERT_ORDER.get(x.severity, 9)):
-                    if a.severity == "critical":
-                        st.error(f"**{a.title}**: {a.detail}")
-                    elif a.severity == "warning":
-                        st.warning(f"**{a.title}**: {a.detail}")
-                    else:
-                        st.info(f"**{a.title}**: {a.detail}")
-            else:
-                st.success("No material/chemistry alerts.")
-        else:
-            st.subheader("Quick Pad Summary")
-            st.write(f"**Assets visible:** {len(filtered_assets)}")
-            st.write(f"**Piping links:** {len(connections)}")
-            st.markdown(
-                "- Pick any equipment in **Highlight / Inspect Asset** to spotlight it and download its `.glb`.\n"
-                "- Add or reposition equipment in **Manage Assets → 3D Layout & Geometry**.\n"
-                "- Open **Parametric Vessel Kit Configurator** below to preview/export **16 / 20 / 25 ft** tank presets."
-            )
+        _render_docked_inspector(
+            selected_entity=sel_entity,
+            eff_assets=eff_all_assets,
+            eff_conns=eff_connections,
+            solution=solution,
+            experience_mode=exp_mode,
+        )
 
     st.divider()
-    with st.expander("Parametric Vessel Kit Configurator & .glb Export (16 / 20 / 25 ft Presets)", expanded=False):
-        import json
+    kit_exp = st.expander("Parametric Vessel Kit Configurator & .glb Export", expanded=False)
+    if kit_exp.open if hasattr(kit_exp, "open") else True:
+        with kit_exp:
+            import json
 
-        k_left, k_right = st.columns([1.0, 2.0])
-        with k_left:
-            vessel = st.selectbox("Vessel Preset", threejs_viewer.KIT_VESSEL_TYPES, key="kit_vessel_type")
-            params: Dict[str, Any] = {}
-            if vessel == "water_oil_tanks":
-                preset = st.radio("Tank Height Preset", ["16 ft", "20 ft", "25 ft", "Custom"], horizontal=True, key="kit_tank_preset")
-                default_h = {"16 ft": 16.0, "20 ft": 20.0, "25 ft": 25.0}.get(preset, 16.0)
-                params["oil_height_ft"] = st.slider("Oil Tank Height (ft)", 10.0, 32.0, default_h, 0.5, key="kit_oil_h")
-                params["water_height_ft"] = st.slider("Water Tank Height (ft)", 10.0, 32.0, default_h, 0.5, key="kit_wat_h")
-                params["tank_diameter_ft"] = st.slider("Tank Diameter (ft)", 8.0, 18.0, 12.0, 0.5, key="kit_tank_d")
-                params["include_berm"] = st.checkbox("Containment Berm", True, key="kit_berm")
-                params["include_catwalk"] = st.checkbox("Catwalk", True, key="kit_cw")
-                params["include_stairway"] = st.checkbox("Stairway", True, key="kit_st")
-                params["include_equalizer"] = st.checkbox("Gas Equalizer", True, key="kit_eq")
-            elif vessel == "gun_barrel":
-                params["tank_height_ft"] = st.slider("Shell Height (ft)", 10.0, 32.0, 16.0, 0.5, key="kit_gb_h")
-                params["tank_diameter_ft"] = st.slider("Diameter (ft)", 8.0, 18.0, 12.0, 0.5, key="kit_gb_d")
-                params["water_leg_crest_pct"] = st.slider("U-Tube Crest (%)", 55.0, 92.0, 86.0, 1.0, key="kit_gb_c")
-                params["num_pipelets"] = st.slider("Skim Oil Pipelets", 2, 12, 6, 1, key="kit_gb_p")
-            elif vessel == "tester_vessel":
-                params["shell_length_ft"] = st.slider("Shell Length (ft)", 7.0, 20.0, 10.2, 0.5, key="kit_tv_l")
-                params["vessel_diameter_ft"] = st.slider("Diameter (ft)", 2.5, 6.0, 3.8, 0.2, key="kit_tv_d")
-            elif vessel == "two_phase_separator":
-                params["shell_height_ft"] = st.slider("Shell Height (ft)", 7.0, 22.0, 10.6, 0.5, key="kit_s2_h")
-                params["vessel_diameter_ft"] = st.slider("Diameter (ft)", 2.8, 7.5, 4.5, 0.2, key="kit_s2_d")
-            elif vessel == "three_phase_heater_treater":
-                params["shell_length_ft"] = st.slider("Shell Length (ft)", 12.0, 32.0, 16.6, 0.5, key="kit_ht_l")
-                params["vessel_diameter_ft"] = st.slider("Diameter (ft)", 4.5, 10.0, 6.3, 0.2, key="kit_ht_d")
-                params["stack_height_ft"] = st.slider("Flue Stack Top (ft)", 12.0, 28.0, 17.5, 0.5, key="kit_ht_s")
+            k_left, k_right = st.columns([1.0, 2.0])
+            with k_left:
+                vessel = st.selectbox("Vessel Preset", threejs_viewer.KIT_VESSEL_TYPES, key="kit_vessel_type")
+                params: Dict[str, Any] = {}
+                if vessel == "water_oil_tanks":
+                    preset_h = st.segmented_control("Tank Height Preset", ["16 ft", "20 ft", "25 ft"], default="16 ft", key="kit_tank_preset") or "16 ft"
+                    default_h = {"16 ft": 16.0, "20 ft": 20.0, "25 ft": 25.0}.get(preset_h, 16.0)
+                    params["oil_height_ft"] = st.slider("Oil Tank Height (ft)", 10.0, 32.0, default_h, 0.5, key="kit_oil_h")
+                    params["water_height_ft"] = st.slider("Water Tank Height (ft)", 10.0, 32.0, default_h, 0.5, key="kit_wat_h")
+                    params["tank_diameter_ft"] = st.slider("Tank Diameter (ft)", 8.0, 18.0, 12.0, 0.5, key="kit_tank_d")
+                elif vessel == "gun_barrel":
+                    params["tank_height_ft"] = st.slider("Shell Height (ft)", 10.0, 32.0, 16.0, 0.5, key="kit_gb_h")
+                    params["tank_diameter_ft"] = st.slider("Diameter (ft)", 8.0, 18.0, 12.0, 0.5, key="kit_gb_d")
+                elif vessel == "tester_vessel":
+                    params["shell_length_ft"] = st.slider("Shell Length (ft)", 7.0, 20.0, 10.2, 0.5, key="kit_tv_l")
+                    params["vessel_diameter_ft"] = st.slider("Diameter (ft)", 2.5, 6.0, 3.8, 0.2, key="kit_tv_d")
+                elif vessel == "two_phase_separator":
+                    params["shell_height_ft"] = st.slider("Shell Height (ft)", 7.0, 22.0, 10.6, 0.5, key="kit_s2_h")
+                    params["vessel_diameter_ft"] = st.slider("Diameter (ft)", 2.8, 7.5, 4.5, 0.2, key="kit_s2_d")
+                elif vessel == "three_phase_heater_treater":
+                    params["shell_length_ft"] = st.slider("Shell Length (ft)", 12.0, 32.0, 16.6, 0.5, key="kit_ht_l")
+                    params["vessel_diameter_ft"] = st.slider("Diameter (ft)", 4.5, 10.0, 6.3, 0.2, key="kit_ht_d")
 
-            kit_glb = _cached_model_glb(vessel, json.dumps(params, sort_keys=True))
-            st.download_button(
-                label=f"Download {vessel}.glb ({len(kit_glb) / 1024:.0f} KB)",
-                data=kit_glb,
-                file_name=f"{vessel}.glb",
-                mime="model/gltf-binary",
-                use_container_width=True,
-            )
-        with k_right:
-            threejs_viewer.render_single_glb_viewer(kit_glb, accent_color="#2B6CB0", height=480)
+                kit_glb = _cached_model_glb(vessel, json.dumps(params, sort_keys=True))
+                st.download_button(
+                    label=f"Download {vessel}.glb ({len(kit_glb) / 1024:.0f} KB)",
+                    data=kit_glb,
+                    file_name=f"{vessel}.glb",
+                    mime="model/gltf-binary",
+                    width="stretch",
+                )
+            with k_right:
+                threejs_viewer.render_single_glb_viewer(kit_glb, accent_color="#2B6CB0", height=440)
 
     with st.expander("Manage Piping Connections (3D Flowlines)", expanded=False):
         p_left, p_right = st.columns([1.4, 1])
         with p_left:
-            if connections:
-                cdf = pd.DataFrame(connections)[["id", "from_tag", "to_tag", "fluid_type", "waypoints_json", "notes"]]
-                cdf["Routing"] = cdf["waypoints_json"].apply(lambda s: "Custom" if (s and s != "[]") else "Auto")
-                st.dataframe(cdf[["id", "from_tag", "to_tag", "fluid_type", "Routing", "notes"]], use_container_width=True, hide_index=True)
-                del_opts = {f"#{c['id']}: {c['from_tag']} → {c['to_tag']} ({c['fluid_type']})": int(c["id"]) for c in connections}
+            if eff_connections:
+                cdf = pd.DataFrame(eff_connections)
+                show_cols = [c for c in ["id", "pipe_tag", "from_tag", "to_tag", "fluid_type", "nps_in", "schedule", "valve_open", "notes"] if c in cdf.columns]
+                st.dataframe(cdf[show_cols], width="stretch", hide_index=True)
+                del_opts = {f"#{c['id']}: {c.get('pipe_tag', '')} {c['from_tag']} → {c['to_tag']} ({c['fluid_type']})": int(c["id"]) for c in eff_connections}
                 sel_del = st.selectbox("Select Connection to Delete", list(del_opts.keys()))
                 if st.button("Delete Selected Connection"):
                     db_config.delete_connection(del_opts[sel_del])
@@ -592,12 +987,19 @@ def _render_3d_facility_view(
                 src_lbl = st.selectbox("From Asset", labels, index=0)
                 dst_lbl = st.selectbox("To Asset", labels, index=min(1, len(labels) - 1))
                 fluid = st.selectbox("Fluid Stream", db_config.FLUID_STREAM_TYPES)
+                nps_new = st.selectbox("Pipe NPS (in.)", db_config.PIPE_NPS_OPTIONS, index=db_config.PIPE_NPS_OPTIONS.index(3.0))
                 notes = st.text_input("Notes", value="")
-                if st.form_submit_button("Add Connection", type="primary", use_container_width=True):
+                if st.form_submit_button("Add Connection", type="primary", width="stretch"):
                     if tag_map[src_lbl] == tag_map[dst_lbl]:
                         st.error("Source and destination assets must be different.")
                     else:
-                        db_config.create_connection(tag_map[src_lbl], tag_map[dst_lbl], fluid, notes.strip())
+                        db_config.create_connection(
+                            tag_map[src_lbl],
+                            tag_map[dst_lbl],
+                            fluid,
+                            notes.strip(),
+                            pipe_props={"nps_in": float(nps_new), "design_phase": fluid},
+                        )
                         st.success("Piping connection added.")
                         st.rerun()
 
@@ -611,7 +1013,15 @@ def _render_asset_simulator(
         return
 
     labels = {f"{a['tag']} — {a['name']} ({a['equipment_type']})": a for a in assets}
-    selected_label = st.selectbox("Select Facility Asset", list(labels.keys()))
+    label_list = list(labels.keys())
+    pre_idx = 0
+    if "sim_asset_id" in st.session_state:
+        target_id = int(st.session_state["sim_asset_id"])
+        for i, lbl in enumerate(label_list):
+            if int(labels[lbl]["id"]) == target_id:
+                pre_idx = i
+                break
+    selected_label = st.selectbox("Select Facility Asset", label_list, index=pre_idx)
     asset = labels[selected_label]
     aid = int(asset["id"])
     insps = inspections_by_asset.get(aid, [])
@@ -1003,6 +1413,9 @@ def _asset_form_fields(defaults: Dict[str, Any], key_prefix: str) -> Dict[str, A
     last_inspection_date = st.text_input("Last Inspection Date (YYYY-MM-DD)", value=str(defaults.get("last_inspection_date", date.today().isoformat())), key=f"{key_prefix}_lastdate").strip()
     notes = st.text_area("Engineering Notes", value=str(defaults.get("notes", "")), key=f"{key_prefix}_notes")
 
+    tot_liq_val = float(flow_bpd)
+    wc_val = float(water_cut_pct)
+    gas_mm_val = float(gas_mmscfd)
     return {
         "tag": tag,
         "name": name,
@@ -1012,9 +1425,12 @@ def _asset_form_fields(defaults: Dict[str, Any], key_prefix: str) -> Dict[str, A
         "material": material,
         "pressure_psig": float(pressure_psig),
         "temp_f": float(temp_f),
-        "flow_bpd": float(flow_bpd),
-        "gas_mmscfd": float(gas_mmscfd),
-        "water_cut_pct": float(water_cut_pct),
+        "flow_bpd": tot_liq_val,
+        "gas_mmscfd": gas_mm_val,
+        "water_cut_pct": wc_val,
+        "oil_bpd": round(tot_liq_val * (1.0 - wc_val / 100.0), 2),
+        "water_bpd": round(tot_liq_val * (wc_val / 100.0), 2),
+        "gas_mcfd": round(gas_mm_val * 1000.0, 2),
         "co2_mol_pct": float(co2_mol_pct),
         "h2s_ppm": float(h2s_ppm),
         "chloride_ppm": float(chloride_ppm),
@@ -1033,6 +1449,20 @@ def _asset_form_fields(defaults: Dict[str, Any], key_prefix: str) -> Dict[str, A
         "diameter_ft": float(diameter_ft),
         "length_ft": float(length_ft),
         "orientation": orientation,
+        "lift_type": str(defaults.get("lift_type", "Flowing")),
+        "api_gravity": float(defaults.get("api_gravity", 35.0)),
+        "gas_sg": float(defaults.get("gas_sg", 0.70)),
+        "water_sg": float(defaults.get("water_sg", 1.07)),
+        "sand_lb_per_1000bbl": float(defaults.get("sand_lb_per_1000bbl", 0.0)),
+        "dissolved_o2_ppb": float(defaults.get("dissolved_o2_ppb", 0.0)),
+        "gas_blanketed": int(defaults.get("gas_blanketed", 1) if defaults.get("gas_blanketed") is not None else 1),
+        "design_residence_min": float(defaults.get("design_residence_min", 0.0)),
+        "delta_p_psig": float(defaults.get("delta_p_psig", 0.0)),
+        "delta_t_f": float(defaults.get("delta_t_f", 0.0)),
+        "is_source": int(defaults.get("is_source", 1 if equipment_type == "Well" else 0)),
+        "is_shut_in": int(defaults.get("is_shut_in", 0)),
+        "data_source": str(defaults.get("data_source", "manual")),
+        "last_telemetry_at": str(defaults.get("last_telemetry_at", "")),
     }
 
 
@@ -1155,10 +1585,11 @@ def _render_db_and_equations(all_assets: List[Dict[str, Any]], connections: List
 
 def main() -> None:
     st.set_page_config(
-        page_title="Oilfield Digital Twin",
-        page_icon="🛢️",
+        page_title="Oilfield Digital Twin — Fluid & Corrosion Simulator",
+        page_icon=":material/oil_barrel:",
         layout="wide",
     )
+    _ensure_ui_state()
 
     try:
         _bootstrap_db()
@@ -1174,13 +1605,27 @@ def main() -> None:
         aid = int(row["asset_id"])
         inspections_by_asset.setdefault(aid, []).append(row)
 
-    evaluations = _evaluate_all(all_assets, inspections_by_asset)
-    page, filtered_assets, selected_sites = _render_sidebar(all_assets)
+    eff_all_assets, eff_connections = _apply_live_overrides(all_assets, connections)
+    solution = network_solver.solve_facility_network(eff_all_assets, eff_connections, inspections_by_asset)
+    evaluations = {
+        aid: (ns.corrosion, ns.remaining_life, ns.measured_cr)
+        for aid, ns in solution.nodes.items()
+    }
+    page, filtered_assets, selected_sites = _render_sidebar(eff_all_assets)
 
-    if page == "Fleet Overview":
-        _render_fleet_overview(filtered_assets, all_assets, evaluations)
-    elif page == "3D Facility View":
-        _render_3d_facility_view(filtered_assets, all_assets, evaluations, connections, selected_sites)
+    if page == "3D Facility View":
+        _render_3d_facility_view(
+            filtered_assets,
+            all_assets,
+            evaluations,
+            connections,
+            selected_sites,
+            solution,
+            eff_all_assets,
+            eff_connections,
+        )
+    elif page == "Fleet Overview":
+        _render_fleet_overview(filtered_assets, eff_all_assets, evaluations)
     elif page == "Asset Twin & Simulator":
         _render_asset_simulator(filtered_assets, inspections_by_asset)
     elif page == "Manage Assets":

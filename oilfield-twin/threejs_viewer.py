@@ -66,6 +66,32 @@ STREAM_COLORS: Dict[str, str] = {
     "Wet Gas": "#CA9A1B",
 }
 
+CONTOUR_MODES: List[str] = [
+    "Realistic PBR + Flow",
+    "Pressure (psig)",
+    "Velocity / API 14E (%)",
+    "Stress (% Allowable)",
+    "Corrosion Rate (mpy)",
+    "Remaining Life (yr)",
+    "Water Cut / Phase (%)",
+]
+
+OPERATOR_PRESET_MAP: Dict[str, str] = {
+    "Flow Path": "Realistic PBR + Flow",
+    "Pressure": "Pressure (psig)",
+    "Risk Hotspots": "Corrosion Rate (mpy)",
+}
+
+CONTOUR_META_DEF: Dict[str, Dict[str, Any]] = {
+    "Realistic PBR + Flow": {"label": "Flow Path & Phase", "unit": "ft/s", "inverted": False, "threshold": None},
+    "Pressure (psig)": {"label": "Pressure Contour", "unit": "psig", "inverted": False, "threshold": None},
+    "Velocity / API 14E (%)": {"label": "Velocity / API 14E", "unit": "% Ve", "inverted": False, "threshold": 100.0},
+    "Stress (% Allowable)": {"label": "Barlow Stress Ratio", "unit": "% allow", "inverted": False, "threshold": 90.0},
+    "Corrosion Rate (mpy)": {"label": "Corrosion Rate (incl. Elbows)", "unit": "mpy", "inverted": False, "threshold": 10.0},
+    "Remaining Life (yr)": {"label": "Remaining Life (capped 25 yr)", "unit": "yr", "inverted": True, "threshold": 2.0},
+    "Water Cut / Phase (%)": {"label": "Water Cut / Phase", "unit": "% H₂O", "inverted": False, "threshold": None},
+}
+
 KIT_VESSEL_TYPES: List[str] = list(bv.BUILDERS.keys())
 
 
@@ -163,9 +189,217 @@ def _build_single_storage_tank(
     return sb
 
 
+def _build_esp_wellhead_scene(diameter_ft: float = 2.0, height_ft: float = 10.0) -> SceneBuilder:
+    """ESP wellhead with surface junction box, armored cable, and VSD drive cabinet."""
+    sb = _build_wellhead_scene(diameter_ft=diameter_ft, height_ft=height_ft)
+    sb.set_node("ESP_Power_And_VSD")
+    # Pad-mounted Variable Speed Drive (VSD) cabinet
+    sb.add_box((-1.55, 0.28, 0.25), (0.95, 0.16, 0.72), "concrete")
+    sb.add_box((-1.55, 1.15, 0.25), (0.76, 1.58, 0.52), "panel_gray")
+    sb.add_box((-1.55, 1.48, 0.52), (0.42, 0.30, 0.04), "nameplate")
+    sb.add_cylinder((-1.32, 1.72, 0.51), (-1.32, 1.72, 0.55), 0.045, 0.045, "led_green", segs=12)
+    # Junction box & armored cable to wellhead motor penetrator
+    sb.add_cylinder((-0.82, 0.28, 0.25), (-0.82, 1.12, 0.25), 0.04, 0.04, "dark_steel", segs=10)
+    sb.add_box((-0.82, 1.16, 0.25), (0.28, 0.34, 0.22), "vessel_gray")
+    sb.add_pipe_sweep(
+        [(-1.20, 0.72, 0.25), (-0.98, 0.72, 0.25), (-0.98, 1.10, 0.25), (-0.82, 1.10, 0.25), (-0.38, 1.10, 0.16), (-0.22, 0.65, 0.10)],
+        0.032, "safety_yellow", corner_r=0.10, segs=10,
+    )
+    return sb
+
+
+def _build_manifold_scene(diameter_ft: float = 4.0, length_ft: float = 12.0) -> SceneBuilder:
+    """Skid-mounted gathering manifold with parallel Test and Bulk headers & valve wheels."""
+    sb = SceneBuilder("Gathering_Manifold_Skid", build_palette())
+    L = max(2.6, length_ft * FT)
+    W = max(1.1, diameter_ft * FT * 0.85)
+
+    sb.set_node("Skid_Frame")
+    sb.add_box((0.0, 0.10, 0.0), (L + 0.6, 0.20, W + 0.6), "concrete")
+    sb.add_box((0.0, 0.24, 0.0), (L + 0.2, 0.12, W + 0.2), "dark_steel")
+
+    sb.set_node("Parallel_Headers")
+    hy1, hy2 = 0.78, 1.38
+    sb.add_cylinder((-L * 0.48, hy1, -W * 0.22), (L * 0.48, hy1, -W * 0.22), 0.16, 0.16, "vessel_teal", segs=22)
+    sb.add_cylinder((-L * 0.48, hy2, W * 0.22), (L * 0.48, hy2, W * 0.22), 0.18, 0.18, "pipe_steel", segs=22)
+    for sx in (-L * 0.48, L * 0.48):
+        sb.add_flange((sx, hy1, -W * 0.22), (1, 0, 0), 0.16, "cast_iron", n_bolts=8, paired=False)
+        sb.add_flange((sx, hy2, W * 0.22), (1, 0, 0), 0.18, "cast_iron", n_bolts=8, paired=False)
+
+    sb.set_node("Diverter_Valves")
+    for idx, rx in enumerate((-L * 0.26, 0.0, L * 0.26)):
+        sb.add_pipe_sweep([(rx, 0.30, -W * 0.22), (rx, hy1, -W * 0.22)], 0.085, "pipe_steel", corner_r=0.10, segs=14)
+        sb.add_pipe_sweep([(rx, hy1, -W * 0.22), (rx, hy2, -W * 0.22), (rx, hy2, W * 0.22)], 0.085, "pipe_steel", corner_r=0.14, segs=14)
+        sb.add_valve((rx, hy1 + 0.30, -W * 0.22), (0, 1, 0), 0.085, stem_dir=(0, 0, -1), kind="gate")
+        sb.add_valve((rx, hy2, 0.0), (0, 0, 1), 0.085, stem_dir=(0, 1, 0), kind="gate")
+        if idx == 1:
+            sb.add_gauge((rx, hy2 + 0.34, W * 0.22), (0, 0, 1), radius=0.075, stem_len=0.12)
+    sb.add_cylinder((L * 0.42, hy2 + 0.32, W * 0.22), (L * 0.42, hy2 + 0.40, W * 0.22), 0.05, 0.05, "led_green", segs=10)
+    return sb
+
+
+def _build_transfer_pump_scene(diameter_ft: float = 3.5, length_ft: float = 7.0) -> SceneBuilder:
+    """Horizontal centrifugal booster / SWD transfer pump skid."""
+    sb = SceneBuilder("Transfer_Pump_Skid", build_palette())
+    L = max(1.9, length_ft * FT)
+    W = max(0.95, diameter_ft * FT * 0.85)
+
+    sb.set_node("Pump_Skid")
+    sb.add_box((0.0, 0.12, 0.0), (L + 0.5, 0.24, W + 0.45), "concrete")
+    sb.add_box((0.0, 0.30, 0.0), (L, 0.16, W), "dark_steel")
+
+    sb.set_node("Drive_Motor")
+    sb.add_cylinder((-L * 0.36, 0.78, 0.0), (0.08, 0.78, 0.0), 0.30, 0.30, "vessel_teal", segs=24)
+    for fx in (-0.30, -0.18, -0.06, 0.06):
+        sb.add_box((fx, 0.78, 0.0), (0.025, 0.66, 0.66), "dark_steel")
+    sb.add_box((-L * 0.16, 1.14, 0.0), (0.22, 0.16, 0.22), "panel_gray")
+    # Coupling guard
+    sb.add_cylinder((0.08, 0.78, 0.0), (0.34, 0.78, 0.0), 0.14, 0.14, "safety_yellow", segs=16)
+
+    sb.set_node("Pump_Volute")
+    sb.add_cylinder((0.34, 0.78, 0.0), (0.64, 0.78, 0.0), 0.26, 0.24, "water_blue", segs=22)
+    sb.add_pipe_sweep([(0.64, 0.78, 0.0), (L * 0.54, 0.78, 0.0)], 0.095, "water_blue", segs=16)
+    sb.add_flange((L * 0.54, 0.78, 0.0), (1, 0, 0), 0.095, "cast_iron", n_bolts=8, paired=False)
+    sb.add_pipe_sweep([(0.49, 0.96, 0.0), (0.49, 1.52, 0.0)], 0.090, "water_blue", segs=16)
+    sb.add_flange((0.49, 1.52, 0.0), (0, 1, 0), 0.090, "cast_iron", n_bolts=8, paired=False)
+    sb.add_gauge((0.49, 1.32, 0.20), (0, 0, 1), radius=0.072, stem_len=0.10)
+    return sb
+
+
+def _build_choke_heater_scene(diameter_ft: float = 3.5, length_ft: float = 8.0) -> SceneBuilder:
+    """Inline choke and indirect line heater skid."""
+    sb = SceneBuilder("Choke_Heater_Skid", build_palette())
+    L = max(2.2, length_ft * FT)
+    r = max(0.36, (diameter_ft * FT) * 0.34)
+    sb.set_node("Heater_Skid")
+    sb.add_box((0.0, 0.12, 0.0), (L + 0.5, 0.24, r * 3.0 + 0.4), "concrete")
+    sb.add_box((-L * 0.28, 0.52, 0.0), (0.20, 0.62, r * 1.6), "dark_steel")
+    sb.add_box((L * 0.22, 0.52, 0.0), (0.20, 0.62, r * 1.6), "dark_steel")
+
+    sb.set_node("Heater_Barrel")
+    cy = 0.85 + r
+    sb.add_cylinder((-L * 0.42, cy, 0.0), (L * 0.32, cy, 0.0), r, r, "vessel_charcoal", segs=24)
+    sb.add_cylinder((-L * 0.32, cy + r, 0.0), (-L * 0.32, cy + r + 1.15, 0.0), r * 0.28, r * 0.24, "heat_tint", segs=16)
+
+    sb.set_node("Choke_Body")
+    sb.add_pipe_sweep([(L * 0.32, cy, 0.0), (L * 0.56, cy, 0.0)], 0.095, "pipe_steel", segs=16)
+    sb.add_box((L * 0.46, cy, 0.0), (0.30, 0.30, 0.30), "valve_red")
+    sb.add_valve((L * 0.46, cy + 0.18, 0.0), (0, 1, 0), 0.085, stem_dir=(0, 1, 0), kind="gate")
+    sb.add_gauge((L * 0.46, cy + 0.32, 0.22), (0, 0, 1), radius=0.072, stem_len=0.10)
+    return sb
+
+
+def _build_chem_skid_scene(diameter_ft: float = 3.5, length_ft: float = 6.0) -> SceneBuilder:
+    """Chemical inhibitor tote, containment tray, metering pump & NEMA cabinet."""
+    sb = SceneBuilder("Chemical_Injection_Skid", build_palette())
+    w = max(1.15, diameter_ft * FT * 0.95)
+    h = max(1.3, length_ft * FT * 0.72)
+
+    sb.set_node("Containment_Tray")
+    sb.add_box((0.0, 0.10, 0.0), (w + 0.55, 0.20, w + 0.35), "concrete")
+    sb.add_box((0.0, 0.24, 0.0), (w + 0.25, 0.14, w + 0.08), "safety_yellow")
+
+    sb.set_node("Chemical_Tote")
+    sb.add_box((-0.18, 0.31 + h * 0.5, 0.0), (0.85, h, 0.85), "water_band")
+    sb.add_box((-0.18, 0.31 + h * 0.5, 0.0), (0.90, h * 0.96, 0.90), "glass")
+    sb.add_cylinder((-0.18, 0.31 + h, 0.0), (-0.18, 0.44 + h, 0.0), 0.12, 0.12, "cast_iron", segs=16)
+
+    sb.set_node("Metering_Pump_And_Panel")
+    sb.add_box((0.46, 0.56, 0.0), (0.28, 0.46, 0.28), "stainless")
+    sb.add_box((0.46, 1.12, -0.22), (0.34, 0.48, 0.24), "panel_gray")
+    sb.add_cylinder((0.46, 1.38, -0.18), (0.46, 1.44, -0.18), 0.038, 0.038, "led_green", segs=10)
+    sb.add_pipe_sweep([(0.46, 0.62, 0.14), (0.46, 0.62, 0.72), (0.78, 0.62, 0.72)], 0.028, "stainless", corner_r=0.06, segs=10)
+    return sb
+
+
+def _build_lact_scene(diameter_ft: float = 4.5, length_ft: float = 9.0) -> SceneBuilder:
+    """Crude oil LACT metering and proving skid."""
+    sb = SceneBuilder("Sales_Oil_LACT_Skid", build_palette())
+    L = max(2.4, length_ft * FT)
+    W = max(1.2, diameter_ft * FT * 0.82)
+
+    sb.set_node("LACT_Skid")
+    sb.add_box((0.0, 0.12, 0.0), (L + 0.4, 0.24, W + 0.4), "concrete")
+    sb.add_box((0.0, 0.28, 0.0), (L, 0.12, W), "dark_steel")
+
+    sb.set_node("Meter_Run_And_Prover")
+    sb.add_pipe_sweep([(-L * 0.46, 0.82, -0.25), (L * 0.46, 0.82, -0.25)], 0.105, "oil_green", segs=18)
+    sb.add_pipe_sweep([(-L * 0.30, 0.82, -0.25), (-L * 0.30, 0.82, 0.35), (L * 0.30, 0.82, 0.35), (L * 0.30, 0.82, -0.25)], 0.095, "oil_amber", corner_r=0.14, segs=16)
+    sb.add_flange((-L * 0.46, 0.82, -0.25), (1, 0, 0), 0.105, "cast_iron", n_bolts=8, paired=False)
+    sb.add_flange((L * 0.46, 0.82, -0.25), (1, 0, 0), 0.105, "cast_iron", n_bolts=8, paired=False)
+    sb.add_cylinder((-0.05, 0.82, -0.25), (0.25, 0.82, -0.25), 0.18, 0.18, "oil_band", segs=18)
+    sb.add_box((0.0, 1.38, -0.02), (0.48, 0.62, 0.32), "panel_gray")
+    sb.add_gauge((0.10, 1.15, -0.25), (0, 0, 1), radius=0.072, stem_len=0.10)
+    return sb
+
+
+def _build_gas_sales_scene(diameter_ft: float = 3.5, length_ft: float = 8.0) -> SceneBuilder:
+    """Gas sales orifice meter run on twin stands."""
+    sb = SceneBuilder("Gas_Sales_Meter_Run", build_palette())
+    L = max(2.2, length_ft * FT)
+    sb.set_node("Meter_Pad")
+    sb.add_box((0.0, 0.10, 0.0), (L + 0.5, 0.20, 1.5), "concrete")
+    for sx in (-L * 0.30, L * 0.30):
+        sb.add_cylinder((sx, 0.20, 0.0), (sx, 0.96, 0.0), 0.06, 0.06, "dark_steel", segs=12)
+
+    sb.set_node("Gas_Meter_Tube")
+    sb.add_cylinder((-L * 0.48, 1.02, 0.0), (L * 0.48, 1.02, 0.0), 0.13, 0.13, "gas_yellow", segs=22)
+    sb.add_flange((-L * 0.48, 1.02, 0.0), (1, 0, 0), 0.13, "cast_iron", n_bolts=8, paired=False)
+    sb.add_flange((0.0, 1.02, 0.0), (1, 0, 0), 0.15, "cast_iron", n_bolts=10, paired=True)
+    sb.add_flange((L * 0.48, 1.02, 0.0), (1, 0, 0), 0.13, "cast_iron", n_bolts=8, paired=False)
+    sb.add_valve((-L * 0.32, 1.02, 0.0), (1, 0, 0), 0.12, stem_dir=(0, 1, 0), kind="gate")
+    sb.add_box((0.0, 1.52, 0.0), (0.34, 0.38, 0.24), "panel_gray")
+    sb.add_cylinder((0.0, 1.74, 0.08), (0.0, 1.78, 0.08), 0.036, 0.036, "led_green", segs=10)
+    return sb
+
+
+def _build_flare_scene(diameter_ft: float = 2.0, length_ft: float = 28.0) -> SceneBuilder:
+    """Tall emergency / maintenance flare stack with base knockout drum & pilot tip."""
+    sb = SceneBuilder("Flare_Stack", build_palette())
+    h = max(6.0, min(11.0, length_ft * FT))
+    r = max(0.16, min(0.32, diameter_ft * FT * 0.34))
+
+    sb.set_node("Flare_Base")
+    sb.add_box((0.0, 0.16, 0.0), (2.2, 0.32, 2.2), "concrete")
+    sb.add_cylinder((-0.65, 0.62, 0.0), (0.65, 0.62, 0.0), 0.26, 0.26, "vessel_charcoal", segs=18)
+
+    sb.set_node("Flare_Riser")
+    sb.add_cylinder((0.0, 0.32, 0.0), (0.0, h * 0.90, 0.0), r * 1.15, r * 0.85, "dark_steel", segs=22)
+    sb.add_ladder((r + 0.18, 0.32, 0.0), (1, 0, 0), h * 0.72, caged=True, rail_mat="safety_yellow")
+
+    sb.set_node("Flare_Tip")
+    sb.add_cylinder((0.0, h * 0.90, 0.0), (0.0, h, 0.0), r * 1.10, r * 1.25, "heat_black", segs=20)
+    sb.add_cylinder((0.0, h, 0.0), (0.0, h + 0.26, 0.0), r * 0.65, 0.04, "led_red", segs=14)
+    return sb
+
+
+def _build_swd_scene(diameter_ft: float = 2.5, length_ft: float = 10.0) -> SceneBuilder:
+    """High-pressure saltwater disposal (SWD) injection wellhead tree."""
+    sb = SceneBuilder("SWD_Injection_Wellhead", build_palette())
+    h = max(2.2, length_ft * FT)
+    r = max(0.15, min(0.32, diameter_ft * FT * 0.30))
+
+    sb.set_node("SWD_Pad")
+    sb.add_box((0.0, 0.14, 0.0), (2.2, 0.28, 2.2), "concrete")
+    for sx in (-0.95, 0.95):
+        for sz in (-0.95, 0.95):
+            sb.add_cylinder((sx, 0.28, sz), (sx, 1.15, sz), 0.055, 0.055, "water_blue", segs=10)
+
+    sb.set_node("Injection_Tree")
+    sb.add_cylinder((0.0, 0.28, 0.0), (0.0, h * 0.36, 0.0), r * 1.38, r * 1.18, "dark_steel", segs=22)
+    sb.add_flange((0.0, h * 0.36, 0.0), (0, 1, 0), r * 1.15, "cast_iron", n_bolts=10, paired=True)
+    sb.add_cylinder((0.0, h * 0.36, 0.0), (0.0, h * 0.85, 0.0), r * 0.85, r * 0.85, "water_blue", segs=22)
+    sb.add_valve((0.0, h * 0.56, 0.0), (0, 1, 0), r * 0.72, stem_dir=(0, 0, 1), kind="gate")
+    sb.add_pipe_sweep([(-1.05, h * 0.68, 0.0), (0.0, h * 0.68, 0.0)], r * 0.55, "water_blue", segs=16)
+    sb.add_flange((-1.05, h * 0.68, 0.0), (1, 0, 0), r * 0.55, "cast_iron", n_bolts=8, paired=False)
+    sb.add_gauge((0.0, h * 0.88 + 0.14, 0.0), (0, 0, 1), radius=0.070, stem_len=0.10)
+    return sb
+
+
 def build_asset_spec(asset: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
     """Map an asset DB row to a canonical parametric model key + kwargs."""
     eq_type = str(asset.get("equipment_type", "Bulk Separator"))
+    lift_type = str(asset.get("lift_type", "Flowing") or "Flowing").upper()
     diam = max(1.5, float(asset.get("diameter_ft", 6.0) or 6.0))
     length = max(3.0, float(asset.get("length_ft", 16.0) or 16.0))
     orientation = str(asset.get("orientation", "horizontal") or "horizontal").lower()
@@ -173,6 +407,8 @@ def build_asset_spec(asset: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
     wc = float(asset.get("water_cut_pct", 50.0) or 0.0)
 
     if eq_type == "Well":
+        if lift_type == "ESP":
+            return "esp_wellhead", {"diameter_ft": round(diam, 1), "height_ft": round(length, 1)}
         return "wellhead", {"diameter_ft": round(diam, 1), "height_ft": round(length, 1)}
     if eq_type == "Storage Tank":
         is_water = ("water" in service or "brine" in service) or wc >= 70.0
@@ -181,6 +417,22 @@ def build_asset_spec(asset: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
             "diameter_ft": round(diam, 1),
             "is_water": is_water,
         }
+    if eq_type == "Manifold":
+        return "manifold", {"diameter_ft": round(diam, 1), "length_ft": round(length, 1)}
+    if eq_type == "Transfer Pump":
+        return "transfer_pump", {"diameter_ft": round(diam, 1), "length_ft": round(length, 1)}
+    if eq_type == "Choke / Heater":
+        return "choke_heater", {"diameter_ft": round(diam, 1), "length_ft": round(length, 1)}
+    if eq_type == "Chemical Injection Skid":
+        return "chem_skid", {"diameter_ft": round(diam, 1), "length_ft": round(length, 1)}
+    if eq_type == "Sales Oil (LACT)":
+        return "lact_skid", {"diameter_ft": round(diam, 1), "length_ft": round(length, 1)}
+    if eq_type == "Gas Sales":
+        return "gas_sales", {"diameter_ft": round(diam, 1), "length_ft": round(length, 1)}
+    if eq_type == "Flare":
+        return "flare_stack", {"diameter_ft": round(diam, 1), "length_ft": round(length, 1)}
+    if eq_type == "Water Disposal (SWD)":
+        return "swd_tree", {"diameter_ft": round(diam, 1), "length_ft": round(length, 1)}
     if eq_type == "Gun Barrel":
         return "gun_barrel", {
             "tank_height_ft": round(length, 1),
@@ -217,10 +469,21 @@ def build_asset_spec(asset: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
 
 def generate_model_glb_bytes(model_key: str, **params: Any) -> bytes:
     """Build a single parametric .glb in memory (Windows-safe)."""
-    if model_key == "wellhead":
-        sb = _build_wellhead_scene(**params)
-    elif model_key == "single_storage_tank":
-        sb = _build_single_storage_tank(**params)
+    custom_builders = {
+        "wellhead": _build_wellhead_scene,
+        "esp_wellhead": _build_esp_wellhead_scene,
+        "single_storage_tank": _build_single_storage_tank,
+        "manifold": _build_manifold_scene,
+        "transfer_pump": _build_transfer_pump_scene,
+        "choke_heater": _build_choke_heater_scene,
+        "chem_skid": _build_chem_skid_scene,
+        "lact_skid": _build_lact_scene,
+        "gas_sales": _build_gas_sales_scene,
+        "flare_stack": _build_flare_scene,
+        "swd_tree": _build_swd_scene,
+    }
+    if model_key in custom_builders:
+        sb = custom_builders[model_key](**params)
     else:
         sb = bv.build_vessel(model_key, **params)
     return _export_glb_bytes_safe(sb)
@@ -236,12 +499,20 @@ def corrosion_zone_note(equipment_type: str) -> str:
     """Field guidance for primary corrosion zone of each equipment family."""
     notes = {
         "Well": "Primary risk zone: **choke body & first downstream elbow** (velocity-assisted CO₂/H₂S erosion-corrosion).",
-        "Storage Tank": "Primary risk zone: **floor plates & bottom chime** (stagnant free-water bottom, sludge under-deposit corrosion, & vapor-space H₂S).",
+        "Storage Tank": "Primary risk zone: **floor plates & bottom chime** (stagnant free-water bottom, sludge under-deposit corrosion, & vapor-space H₂S/O₂).",
         "Gun Barrel": "Primary risk zone: **emulsion interface band & U-tube water leg** (continuous brine contact, under-deposit & pitting risk).",
         "Test Separator": "Primary risk zone: **inlet diverter & 6 o'clock liquid sump** (alternating sweet/sour wells & sand impingement).",
         "Bulk Separator": "Primary risk zone: **inlet nozzle & bottom sand/water settling band** (high-rate throughput & scale deposits).",
         "2-Phase Separator": "Primary risk zone: **12 o'clock wet-gas condensation & 6 o'clock liquid sump**.",
         "3-Phase Separator": "Primary risk zone: **water section / weir / firetube interface** (100% water-wet; verify Cl⁻-SCC & pitting limits).",
+        "Manifold": "Primary risk zone: **header tee junctions & diverter valve bodies** (turbulent commingling & uninhibited inlet wear).",
+        "Transfer Pump": "Primary risk zone: **suction/discharge nozzles & volute casing** (velocity, cavitation, and O₂-bearing brine).",
+        "Choke / Heater": "Primary risk zone: **downstream choke throat & heated firetube skin** (erosion-corrosion & high-temperature attack).",
+        "Chemical Injection Skid": "Primary risk zone: **injection quill & check valve** (verify continuous uptime to protect downstream headers).",
+        "Sales Oil (LACT)": "Primary risk zone: **low-point water trap & proving loop** (trace BS&W settling & under-deposit pitting).",
+        "Gas Sales": "Primary risk zone: **orifice flange taps & 12 o'clock crown** (wet-gas condensation & liquid carryover).",
+        "Flare": "Primary risk zone: **knockout stub & tip shroud** (intermittent wet sour gas & thermal cycling).",
+        "Water Disposal (SWD)": "Primary risk zone: **injection wellhead & first bend** (high-pressure brine + dissolved O₂ pitting).",
     }
     return notes.get(equipment_type, "Inspect lower water-wet zones and inlet impingement areas.")
 
@@ -783,24 +1054,73 @@ def build_facility_payload(
     evaluations: Dict[int, tuple[physics.CorrosionResult, physics.RemainingLifeResult, Optional[tuple[float, float, str, str]]]],
     glb_cache: Dict[str, bytes],
     connections: Sequence[Dict[str, Any]] = (),
-    color_by: str = "Realistic PBR + Status Rings",
+    color_by: str = "Realistic PBR + Flow",
     show_piping: bool = True,
     show_labels: bool = True,
     highlight_asset_id: Optional[int] = None,
     default_site: Optional[str] = None,
     sites: Optional[Sequence[str]] = None,
     height: int = 660,
+    solution: Optional[Any] = None,
+    animate_flow: bool = True,
+    show_hotspots: bool = True,
+    custom_bounds: Optional[Tuple[float, float]] = None,
+    selected_entity: Optional[Dict[str, Any]] = None,
+    experience_mode: str = "Operator",
 ) -> Dict[str, Any]:
-    """Build JSON payload sent to the bidirectional Three.js editor component."""
+    """Build JSON payload sent to the bidirectional Three.js editor component.
+
+    Separates `layoutHash` (geometry/positions/topology) from `visualHash`
+    (contours, particles, valves, selection) so Three.js updates live colors
+    and particles in place without rebuilding meshes or resetting the camera.
+    """
+    # Normalize legacy color labels smoothly
+    legacy_map = {
+        "Realistic PBR + Status Rings": "Realistic PBR + Flow",
+        "Risk Status Tint": "Remaining Life (yr)",
+        "Corrosion Rate Tint": "Corrosion Rate (mpy)",
+        "Material Alerts Tint": "Corrosion Rate (mpy)",
+    }
+    contour_mode = legacy_map.get(color_by, color_by)
+    if contour_mode not in CONTOUR_MODES:
+        contour_mode = "Realistic PBR + Flow"
+
+    node_map = solution.nodes if solution is not None else {}
+    pipe_map = solution.pipes if solution is not None else {}
+
     max_cr = max(
-        (evaluations[int(a["id"])][1].governing_cr_mpy for a in assets if int(a["id"]) in evaluations),
+        (
+            (node_map[int(a["id"])].remaining_life.governing_cr_mpy if int(a["id"]) in node_map else evaluations[int(a["id"])][1].governing_cr_mpy)
+            for a in assets
+            if int(a["id"]) in evaluations or int(a["id"]) in node_map
+        ),
         default=10.0,
     )
     max_cr = max(10.0, max_cr)
 
+    # Deduplicate identical .glb binaries across instances (e.g. twin 3-phase vessels)
     model_b64: Dict[str, str] = {}
     asset_payload: List[Dict[str, Any]] = []
     visible_ids: set[int] = set()
+    scalar_samples: List[float] = []
+
+    def _asset_scalar(eq_p: float, vel_pct: float, stress_pct: float, cr: float, rl_yr: Optional[float], wc: float) -> float:
+        if contour_mode == "Pressure (psig)":
+            return eq_p
+        if contour_mode == "Velocity / API 14E (%)":
+            return vel_pct
+        if contour_mode == "Stress (% Allowable)":
+            return stress_pct
+        if contour_mode == "Corrosion Rate (mpy)":
+            return cr
+        if contour_mode == "Remaining Life (yr)":
+            return min(25.0, rl_yr if rl_yr is not None else 25.0)
+        if contour_mode == "Water Cut / Phase (%)":
+            return wc
+        return vel_pct
+
+    sel_kind = selected_entity.get("kind") if selected_entity else ("asset" if highlight_asset_id is not None else None)
+    sel_id = int(selected_entity["id"]) if (selected_entity and selected_entity.get("id") is not None) else highlight_asset_id
 
     for asset in assets:
         aid = int(asset["id"])
@@ -814,7 +1134,42 @@ def build_facility_payload(
                 glb_cache[sig] = raw
             model_b64[sig] = base64.b64encode(raw).decode("ascii")
 
-        corr, rl, meas = evaluations[aid]
+        ns = node_map.get(aid)
+        if ns is not None:
+            corr, rl, meas = ns.corrosion, ns.remaining_life, ns.measured_cr
+            eff_p = ns.stream_out.pressure_psig if ns.is_propagated else float(asset.get("pressure_psig", 0.0) or 0.0)
+            eff_t = ns.stream_out.temp_f
+            oil_bpd = ns.stream_in.oil_bpd if ns.equipment_type in {"Sales Oil (LACT)", "Gas Sales", "Flare", "Water Disposal (SWD)"} else ns.stream_out.oil_bpd
+            wat_bpd = ns.stream_in.water_bpd if ns.equipment_type in {"Sales Oil (LACT)", "Gas Sales", "Flare", "Water Disposal (SWD)"} else ns.stream_out.water_bpd
+            gas_mcfd = ns.stream_in.gas_mcfd if ns.equipment_type in {"Sales Oil (LACT)", "Gas Sales", "Flare", "Water Disposal (SWD)"} else ns.stream_out.gas_mcfd
+            eff_wc = ns.stream_out.water_cut_pct if ns.stream_out.liquid_bpd > 0 else float(asset.get("water_cut_pct", 50.0) or 0.0)
+            sizing_status = ns.sizing.status if ns.sizing else ""
+            why_red = list(ns.corrosion.why_red)
+            gov_mech = ns.corrosion.governing_mechanism
+        else:
+            corr, rl, meas = evaluations[aid]
+            eff_p = float(asset.get("pressure_psig", 0.0) or 0.0)
+            eff_t = float(asset.get("temp_f", 100.0) or 100.0)
+            oil_bpd = float(asset.get("oil_bpd", 0.0) or 0.0)
+            wat_bpd = float(asset.get("water_bpd", 0.0) or 0.0)
+            gas_mcfd = float(asset.get("gas_mcfd", 0.0) or 0.0)
+            eff_wc = float(asset.get("water_cut_pct", 50.0) or 0.0)
+            sizing_status = ""
+            why_red = list(getattr(corr, "why_red", []))
+            gov_mech = getattr(corr, "governing_mechanism", "Sweet CO₂")
+
+        # Approx Barlow vessel stress % allowable
+        diam_in = max(12.0, float(asset.get("diameter_ft", 6.0) or 6.0) * 12.0)
+        t_curr = max(0.05, float(asset.get("current_thk_in", 0.45) or 0.45))
+        sigma_h = (max(0.0, eff_p) * diam_in) / (2.0 * t_curr)
+        s_allow = {"Duplex 2205": 30000.0, "Super Duplex 2507": 34000.0, "Inconel 625": 30000.0, "FRP": 3000.0}.get(str(asset.get("material", "Carbon Steel")), 20000.0)
+        stress_pct = round(min(200.0, sigma_h / s_allow * 100.0), 1)
+        cr_val = float(rl.governing_cr_mpy)
+        rl_num = float(rl.remaining_life_yr) if rl.remaining_life_yr is not None else 25.0
+        scalar_val = _asset_scalar(eff_p, 0.0, stress_pct, cr_val, rl.remaining_life_yr, eff_wc)
+        if contour_mode != "Velocity / API 14E (%)":
+            scalar_samples.append(scalar_val)
+
         x_ft = float(asset.get("x_ft", 0.0) or 0.0)
         y_ft = float(asset.get("y_ft", 0.0) or 0.0)
         z_ft = float(asset.get("z_ft", 0.0) or 0.0)
@@ -823,6 +1178,8 @@ def build_facility_payload(
         rl_str = f"{rl.remaining_life_yr:.1f} yr" if rl.remaining_life_yr is not None else "> 50 yr"
         meas_str = f"{meas[0]:.2f} mpy" if meas is not None else "N/A"
         alerts_txt = ", ".join(a.title for a in corr.alerts if a.severity in {"critical", "warning"}) or "None"
+        eq_type = str(asset["equipment_type"])
+        liq_fill = 0.72 if eq_type == "Gun Barrel" else (0.68 if eq_type == "Storage Tank" else (0.54 if "Separator" in eq_type else 0.0))
 
         asset_payload.append(
             {
@@ -831,7 +1188,8 @@ def build_facility_payload(
                 "tag": str(asset["tag"]),
                 "name": str(asset["name"]),
                 "site": str(asset["site"]),
-                "type": str(asset["equipment_type"]),
+                "type": eq_type,
+                "lift_type": str(asset.get("lift_type", "Flowing") or "Flowing"),
                 "material": str(asset["material"]),
                 "x": round(x_ft * FT, 3),
                 "y": round(z_ft * FT, 3),
@@ -841,38 +1199,149 @@ def build_facility_payload(
                 "z_ft": round(z_ft, 2),
                 "rot_deg": rot_deg,
                 "status": rl.status,
-                "ring_color": _status_tint(corr, rl, color_by, max_cr),
+                "ring_color": _status_tint(corr, rl, "Corrosion Rate Tint" if contour_mode == "Corrosion Rate (mpy)" else "Risk Status Tint", max_cr),
                 "cr_modeled": f"{corr.modeled_cr_mpy:.2f} mpy",
                 "cr_measured": meas_str,
                 "rl": rl_str,
-                "ptwc": f"{asset['pressure_psig']:.0f} psig | {asset['temp_f']:.0f} °F | WC {asset['water_cut_pct']:.0f}%",
+                "ptwc": f"{eff_p:.0f} psig | {eff_t:.0f} °F | WC {eff_wc:.0f}%",
+                "rates": f"{oil_bpd:,.0f} oil / {wat_bpd:,.0f} H₂O bbl/d | {gas_mcfd:,.0f} Mcf/d",
                 "alerts": alerts_txt,
-                "selected": highlight_asset_id is not None and aid == highlight_asset_id,
+                "selected": sel_kind == "asset" and sel_id == aid,
+                "metrics": {
+                    "pressure_psig": round(eff_p, 1),
+                    "temp_f": round(eff_t, 1),
+                    "stress_pct": stress_pct,
+                    "cr_mpy": round(cr_val, 2),
+                    "rl_yr": round(rl_num, 2),
+                    "water_cut_pct": round(eff_wc, 1),
+                    "liq_fill_frac": liq_fill,
+                    "oil_bpd": round(oil_bpd, 1),
+                    "water_bpd": round(wat_bpd, 1),
+                    "gas_mcfd": round(gas_mcfd, 1),
+                    "sizing_status": sizing_status,
+                    "governing_mechanism": gov_mech,
+                    "why_red": why_red[:3],
+                    "scalar": round(scalar_val, 3),
+                },
             }
         )
 
     pipe_payload: List[Dict[str, Any]] = []
     for conn in connections:
+        cid = int(conn["id"])
         src_id = int(conn["from_asset_id"]) if conn.get("from_asset_id") is not None else None
         dst_id = int(conn["to_asset_id"]) if conn.get("to_asset_id") is not None else None
         try:
             wps = json.loads(conn.get("waypoints_json") or "[]")
         except (TypeError, ValueError):
             wps = []
-        # Show freeform pipes always; show asset-linked pipes when both visible or one visible with waypoints
         if src_id is not None and dst_id is not None:
             if src_id not in visible_ids or dst_id not in visible_ids:
                 continue
+
+        ps = pipe_map.get(cid)
+        if ps is not None:
+            h = ps.hydraulics
+            p_in, p_out, dp_psi = float(h.p_in_psig), float(h.p_out_psig), float(h.dp_total_psi)
+            v_mix, v_ero, ero_pct = float(h.v_mix_fps), float(h.v_erosional_fps), round(float(h.erosion_ratio) * 100.0, 1)
+            shear_pa, stress_pct = float(h.wall_shear_pa), float(h.stress_utilization_pct)
+            cr_s, cr_e, cr_tol = float(ps.corrosion.modeled_cr_mpy), float(ps.corrosion.elbow_cr_mpy), float(ps.corrosion.tol_cr_mpy)
+            cr_max = max(cr_s, cr_e, cr_tol)
+            rl_yr = float(ps.remaining_life.remaining_life_yr) if ps.remaining_life.remaining_life_yr is not None else 25.0
+            wc_pct = float(ps.stream.water_cut_pct)
+            oil_bpd, wat_bpd, gas_mcfd = float(ps.stream.oil_bpd), float(ps.stream.water_bpd), float(ps.stream.gas_mcfd)
+            valve_open = bool(ps.valve_open)
+            flow_regime = str(h.flow_regime)
+            nps_in = float(h.geom.nps_in)
+            schedule = str(h.geom.schedule)
+            p_tag = str(ps.pipe_tag)
+            elbow_indices = list(h.path.elbow_indices)
+            elbow_count = int(h.path.elbow_count)
+            pts_ft = ps.points_ft
+            rl_status = str(ps.remaining_life.status)
+            why_red = list(ps.corrosion.why_red)
+            warnings = list(ps.network_warnings)
+            p_mat = str(conn.get("material", "Carbon Steel") or "Carbon Steel")
+        else:
+            p_in = p_out = dp_psi = v_mix = v_ero = ero_pct = shear_pa = stress_pct = cr_s = cr_e = cr_tol = cr_max = oil_bpd = wat_bpd = gas_mcfd = 0.0
+            rl_yr, wc_pct = 25.0, 50.0
+            valve_open = bool(int(conn.get("valve_open", 1) if conn.get("valve_open") is not None else 1))
+            flow_regime = "Stagnant / Shut-In" if not valve_open else "Unpropagated"
+            nps_in = float(conn.get("nps_in", 4.0) or 4.0)
+            schedule = str(conn.get("schedule", "SCH 40") or "SCH 40")
+            p_tag = str(conn.get("pipe_tag", "") or f"P-{cid:03d}")
+            elbow_indices, elbow_count, pts_ft, why_red, warnings = [], 0, [], [], []
+            rl_status = "Healthy"
+            p_mat = str(conn.get("material", "Carbon Steel") or "Carbon Steel")
+
+        scalar_samples.extend([
+            _asset_scalar(p_in, ero_pct, stress_pct, cr_s, rl_yr, wc_pct),
+            _asset_scalar(p_out, ero_pct, stress_pct, cr_max, rl_yr, wc_pct),
+        ])
+
         pipe_payload.append(
             {
-                "id": int(conn["id"]),
+                "id": cid,
+                "pipe_tag": p_tag,
                 "from_asset_id": src_id,
                 "to_asset_id": dst_id,
+                "from_tag": str(conn.get("from_tag", "")),
+                "to_tag": str(conn.get("to_tag", "")),
                 "fluid_type": str(conn.get("fluid_type", "Multiphase")),
                 "notes": str(conn.get("notes", "")),
                 "waypoints": wps if isinstance(wps, list) else [],
+                "points_ft": pts_ft,
+                "nps_in": nps_in,
+                "schedule": schedule,
+                "material": p_mat,
+                "valve_open": valve_open,
+                "selected": sel_kind == "pipe" and sel_id == cid,
+                "metrics": {
+                    "p_in": round(p_in, 1),
+                    "p_out": round(p_out, 1),
+                    "dp_psi": round(dp_psi, 2),
+                    "v_mix": round(v_mix, 2),
+                    "v_erosional": round(v_ero, 2),
+                    "erosion_pct": ero_pct,
+                    "wall_shear_pa": round(shear_pa, 2),
+                    "stress_pct": round(stress_pct, 1),
+                    "cr_straight": round(cr_s, 2),
+                    "cr_elbow": round(cr_e, 2),
+                    "cr_tol": round(cr_tol, 2),
+                    "cr_max": round(cr_max, 2),
+                    "rl_yr": round(rl_yr, 2),
+                    "rl_status": rl_status,
+                    "wc_pct": round(wc_pct, 1),
+                    "oil_bpd": round(oil_bpd, 1),
+                    "water_bpd": round(wat_bpd, 1),
+                    "gas_mcfd": round(gas_mcfd, 1),
+                    "flow_regime": flow_regime,
+                    "elbow_count": elbow_count,
+                    "elbow_indices": elbow_indices,
+                    "why_red": why_red[:3],
+                    "warnings": warnings[:2],
+                },
             }
         )
+
+    # Colorbar scale bounds (auto or Engineer custom override)
+    meta_def = CONTOUR_META_DEF[contour_mode]
+    if custom_bounds is not None and custom_bounds[1] > custom_bounds[0]:
+        c_min, c_max = float(custom_bounds[0]), float(custom_bounds[1])
+    elif scalar_samples:
+        c_min = min(scalar_samples)
+        c_max = max(scalar_samples)
+        if contour_mode == "Remaining Life (yr)":
+            c_min, c_max = 0.0, max(10.0, c_max)
+        elif contour_mode == "Water Cut / Phase (%)":
+            c_min, c_max = 0.0, 100.0
+        elif contour_mode == "Velocity / API 14E (%)":
+            c_min, c_max = 0.0, max(100.0, c_max)
+        elif c_max <= c_min:
+            c_max = c_min + 1.0
+    else:
+        c_min, c_max = 0.0, 100.0
+    c_mean = sum(scalar_samples) / len(scalar_samples) if scalar_samples else 0.0
 
     # Reusable vessel catalog for interactive "+ Add Vessel" placement inside Three.js
     import db_config  # local import avoids any circular import issues at module load
@@ -885,6 +1354,14 @@ def build_facility_payload(
         "Bulk Separator": "BK",
         "2-Phase Separator": "SP2",
         "3-Phase Separator": "SP3",
+        "Manifold": "MAN",
+        "Transfer Pump": "PMP",
+        "Choke / Heater": "CHK",
+        "Chemical Injection Skid": "CHEM",
+        "Sales Oil (LACT)": "LACT",
+        "Gas Sales": "GAS",
+        "Flare": "FLR",
+        "Water Disposal (SWD)": "SWD",
     }
     catalog: List[Dict[str, Any]] = []
     for eq_type in db_config.EQUIPMENT_TYPES:
@@ -893,6 +1370,7 @@ def build_facility_payload(
         )
         dummy_asset = {
             "equipment_type": eq_type,
+            "lift_type": "ESP" if eq_type == "Well" else "Flowing",
             "diameter_ft": geom["diameter_ft"],
             "length_ft": geom["length_ft"],
             "orientation": geom["orientation"],
@@ -921,19 +1399,36 @@ def build_facility_payload(
     resolved_sites = sorted({str(s) for s in (sites or []) if s} | {str(a["site"]) for a in assets if a.get("site")})
     resolved_default_site = default_site or (assets[0]["site"] if assets else (resolved_sites[0] if resolved_sites else "Battery 1"))
 
-    hash_src = json.dumps(
-        {
-            "assets": [(a["id"], a["sig"], a["x"], a["y"], a["z"], a["rot_deg"], a["ring_color"], a["selected"]) for a in asset_payload],
-            "pipes": pipe_payload,
-            "color_by": color_by,
-            "show_piping": bool(show_piping),
-            "show_labels": bool(show_labels),
-            "highlight": highlight_asset_id,
-            "default_site": resolved_default_site,
-        },
-        sort_keys=True,
-    )
-    state_hash = hashlib.md5(hash_src.encode("utf-8")).hexdigest()[:16]
+    # layoutHash ONLY changes when physical scene topology/positions/models change!
+    layout_hash = hashlib.md5(
+        json.dumps(
+            {
+                "assets": [(a["id"], a["sig"], a["x"], a["y"], a["z"], a["rot_deg"], a["site"]) for a in asset_payload],
+                "pipes": [(p["id"], p["from_asset_id"], p["to_asset_id"], p["waypoints"], p["nps_in"]) for p in pipe_payload],
+                "show_piping": bool(show_piping),
+                "default_site": resolved_default_site,
+            },
+            sort_keys=True,
+        ).encode("utf-8")
+    ).hexdigest()[:16]
+
+    # visualHash changes whenever sliders, valves, contour fields, or selection change!
+    visual_hash = hashlib.md5(
+        json.dumps(
+            {
+                "contour_mode": contour_mode,
+                "bounds": [round(c_min, 3), round(c_max, 3)],
+                "animate_flow": bool(animate_flow),
+                "show_hotspots": bool(show_hotspots),
+                "show_labels": bool(show_labels),
+                "sel": [sel_kind, sel_id],
+                "exp": experience_mode,
+                "assets_m": [(a["id"], a["ring_color"], a["selected"], a["metrics"]) for a in asset_payload],
+                "pipes_m": [(p["id"], p["valve_open"], p["selected"], p["metrics"]) for p in pipe_payload],
+            },
+            sort_keys=True,
+        ).encode("utf-8")
+    ).hexdigest()[:16]
 
     return {
         "models": model_b64,
@@ -943,13 +1438,30 @@ def build_facility_payload(
         "defaultSite": resolved_default_site,
         "assets": asset_payload,
         "pipes": pipe_payload,
-        "tintMode": color_by != "Realistic PBR + Status Rings",
+        "contourMode": contour_mode,
+        "contourMeta": {
+            "mode": contour_mode,
+            "label": meta_def["label"],
+            "unit": meta_def["unit"],
+            "min": round(c_min, 2),
+            "max": round(c_max, 2),
+            "mean": round(c_mean, 2),
+            "inverted": meta_def["inverted"],
+            "threshold": meta_def["threshold"],
+        },
+        "animateFlow": bool(animate_flow),
+        "showHotspots": bool(show_hotspots),
+        "tintMode": contour_mode != "Realistic PBR + Flow",
         "showPiping": bool(show_piping),
         "showLabels": bool(show_labels),
-        "dimUnselected": highlight_asset_id is not None,
-        "highlightAssetId": highlight_asset_id,
+        "dimUnselected": False,
+        "highlightAssetId": sel_id if sel_kind == "asset" else None,
+        "selectedEntity": {"kind": sel_kind, "id": sel_id} if (sel_kind and sel_id is not None) else None,
+        "experienceMode": experience_mode,
         "height": int(height),
-        "stateHash": state_hash,
+        "layoutHash": layout_hash,
+        "visualHash": visual_hash,
+        "stateHash": f"{layout_hash}_{visual_hash}",
     }
 
 
@@ -958,7 +1470,7 @@ def render_facility_scene(
     evaluations: Dict[int, tuple[physics.CorrosionResult, physics.RemainingLifeResult, Optional[tuple[float, float, str, str]]]],
     glb_cache: Dict[str, bytes],
     connections: Sequence[Dict[str, Any]] = (),
-    color_by: str = "Realistic PBR + Status Rings",
+    color_by: str = "Realistic PBR + Flow",
     show_piping: bool = True,
     show_labels: bool = True,
     highlight_asset_id: Optional[int] = None,
@@ -966,11 +1478,17 @@ def render_facility_scene(
     sites: Optional[Sequence[str]] = None,
     height: int = 660,
     key: str = "threejs_facility_editor_main",
+    solution: Optional[Any] = None,
+    animate_flow: bool = True,
+    show_hotspots: bool = True,
+    custom_bounds: Optional[Tuple[float, float]] = None,
+    selected_entity: Optional[Dict[str, Any]] = None,
+    experience_mode: str = "Operator",
 ) -> Optional[Dict[str, Any]]:
     """Render the interactive bidirectional Three.js editor inside Streamlit.
 
-    Returns a dict payload (`save_nonce`, `asset_transforms`, `new_connections`,
-    `deleted_connection_ids`) when the user clicks **Save to DB**, else None.
+    Returns either a selection event (`action='select'`, `kind`, `id`, `nonce`)
+    or a layout save payload (`save_nonce`, `asset_transforms`, ...), else None.
     """
     payload = build_facility_payload(
         assets=assets,
@@ -984,5 +1502,11 @@ def render_facility_scene(
         default_site=default_site,
         sites=sites,
         height=height,
+        solution=solution,
+        animate_flow=animate_flow,
+        show_hotspots=show_hotspots,
+        custom_bounds=custom_bounds,
+        selected_entity=selected_entity,
+        experience_mode=experience_mode,
     )
     return _EDITOR_COMPONENT(payload=payload, default=None, key=key)

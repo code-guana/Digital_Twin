@@ -102,6 +102,18 @@
       position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
       background: rgba(232, 238, 245, 0.85); color: #0f172a; font-size: 14px; font-weight: 600; z-index: 40;
     }
+
+    #colorbar {
+      position: absolute; bottom: 42px; right: 10px; z-index: 18;
+      display: none; flex-direction: column; gap: 4px; width: 228px;
+      background: rgba(255, 255, 255, 0.93); backdrop-filter: blur(6px);
+      border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px 10px;
+      box-shadow: 0 3px 12px rgba(15, 23, 42, 0.14); font-size: 11px; color: #0f172a;
+    }
+    #colorbar .cb-title { font-weight: 700; display: flex; justify-content: space-between; }
+    #colorbar .cb-bar { height: 10px; border-radius: 4px; border: 1px solid rgba(15,23,42,0.18); }
+    #colorbar .cb-ticks { display: flex; justify-content: space-between; font-family: ui-monospace, monospace; font-size: 10px; color: #334155; }
+    #colorbar .cb-thr { font-size: 10px; color: #b91c1c; font-weight: 600; }
   </style>
   <script type="importmap">
     {
@@ -183,6 +195,12 @@
       </div>
     </div>
 
+    <div id="colorbar">
+      <div class="cb-title"><span id="cbLabel">Contour</span><span id="cbUnit" style="color:#475569;font-weight:500;"></span></div>
+      <div class="cb-bar" id="cbBar"></div>
+      <div class="cb-ticks"><span id="cbMin">0</span><span id="cbMean">avg</span><span id="cbMax">100</span></div>
+      <div class="cb-thr" id="cbThr"></div>
+    </div>
     <div id="tooltip"></div>
     <div id="labels"></div>
     <div id="statusHint">View mode • Drag to orbit, scroll to zoom, hover any vessel for live telemetry.</div>
@@ -268,9 +286,10 @@
 
     const worldGroup = new THREE.Group();
     const pipeGroup = new THREE.Group();
+    const overlayGroup = new THREE.Group();
     const gizmoGroup = new THREE.Group();
     const previewGroup = new THREE.Group();
-    scene.add(worldGroup, pipeGroup, gizmoGroup, previewGroup);
+    scene.add(worldGroup, pipeGroup, overlayGroup, gizmoGroup, previewGroup);
 
     const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
     const pipeDrawPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -(DEFAULT_PIPE_Z_FT * FT));
@@ -279,12 +298,16 @@
 
     // ---- State -----------------------------------------------------------
     let lastStateHash = null;
+    let lastLayoutHash = null;
+    let lastVisualHash = null;
+    let lastDefaultSite = null;
+    let hasLoadedOnce = false;
     let currentData = null;
     let currentMode = 'view';
     let assetsMap = new Map(); // id (int or "new_asset_N") -> entry
     let parsedModelsCache = {}; // sig -> THREE.Group template
     let pickableAssetMeshes = [];
-    let pipesList = []; // { key, dbId|null, fromId|null, toId|null, fluidType, notes, waypointsFt, mesh, isNew }
+    let pipesList = []; // { key, dbId|null, fromId|null, toId|null, fluidType, notes, waypointsFt, mesh, curve, bendUs, isNew, serverData }
     let deletedDbPipeIds = new Set();
     let deletedDbAssetIds = new Set();
     let newAssetRecords = new Map(); // tempId -> DB payload dict
@@ -292,6 +315,54 @@
     let undoStack = [];
     let tempPipeCounter = 1;
     let tempAssetCounter = 1;
+
+    let particleMesh = null;
+    let particleSpecs = []; // { curve, u, speed, color }
+    let lastFrameTime = performance.now();
+    const _tmpMat = new THREE.Matrix4();
+    const _tmpPos = new THREE.Vector3();
+    const _tmpQuat = new THREE.Quaternion();
+    const _tmpScale = new THREE.Vector3(1, 1, 1);
+
+    let viewDownPt = null;
+    const colorbar = document.getElementById('colorbar');
+    const cbLabel = document.getElementById('cbLabel');
+    const cbUnit = document.getElementById('cbUnit');
+    const cbBar = document.getElementById('cbBar');
+    const cbMin = document.getElementById('cbMin');
+    const cbMean = document.getElementById('cbMean');
+    const cbMax = document.getElementById('cbMax');
+    const cbThr = document.getElementById('cbThr');
+
+    // Perceptual blue -> teal -> yellow -> orange -> red contour colormap
+    const CMAP_STOPS = [
+      [0.00, 0x1d4ed8],
+      [0.25, 0x0d9488],
+      [0.52, 0x84cc16],
+      [0.72, 0xfacc15],
+      [0.88, 0xf97316],
+      [1.00, 0xdc2626],
+    ];
+    const _cA = new THREE.Color();
+    const _cB = new THREE.Color();
+    function sampleColormap(rawT, inverted = false) {
+      let t = Math.max(0, Math.min(1, Number.isFinite(rawT) ? rawT : 0));
+      if (inverted) t = 1 - t;
+      for (let i = 0; i < CMAP_STOPS.length - 1; i++) {
+        const [t0, c0] = CMAP_STOPS[i];
+        const [t1, c1] = CMAP_STOPS[i + 1];
+        if (t >= t0 && t <= t1) {
+          const u = (t - t0) / Math.max(1e-6, t1 - t0);
+          _cA.setHex(c0);
+          _cB.setHex(c1);
+          return _cA.clone().lerp(_cB, u);
+        }
+      }
+      return new THREE.Color(inverted ? CMAP_STOPS[0][1] : CMAP_STOPS[CMAP_STOPS.length - 1][1]);
+    }
+    function normVal(v, cMin, cMax) {
+      return Math.max(0, Math.min(1, (v - cMin) / Math.max(1e-6, cMax - cMin)));
+    }
 
     let pendingPlacement = null; // spec dict while placing ghost vessel
     let ghostGroup = null;
@@ -336,7 +407,7 @@
 
     function updateStatusHint() {
       const hints = {
-        view: 'View mode • Drag to orbit, scroll to zoom, hover any vessel for live telemetry.',
+        view: 'View mode • Click any vessel or pipe to inspect • Hover for telemetry • Drag to orbit, scroll to zoom.',
         move: 'Move / Rotate mode • Left-drag a vessel on the X–Y plane (elevation locked), or drag the cyan ring to rotate. Right-drag to orbit.',
         place_vessel: pendingPlacement
           ? `Add Vessel • Move cursor on pad and left-click to place ${pendingPlacement.tag} (${pendingPlacement.equipment_type}). Esc to cancel.`
@@ -406,6 +477,7 @@
       }
       refreshRingColors();
       refreshPipeColors();
+      updateColorbar(currentData);
       updateStatusHint();
     }
 
@@ -523,14 +595,14 @@
       clone.traverse(node => {
         if (node.isMesh) {
           node.userData.assetId = a.id;
+          node.geometry = node.geometry.clone();
           pickableAssetMeshes.push(node);
           if (node.material) {
             node.material = node.material.clone();
-            if (!isNew && currentData.tintMode) node.material.color.lerp(tintColor, 0.72);
-            if (dim) {
-              node.material.transparent = true;
-              node.material.opacity = 0.36;
-            }
+            node.userData.origColor = node.material.color ? node.material.color.clone() : new THREE.Color(0x94a3b8);
+            node.userData.origRoughness = node.material.roughness;
+            node.userData.origMetalness = node.material.metalness;
+            node.userData.origMap = node.material.map || null;
           }
         }
       });
@@ -679,14 +751,40 @@
       return curve;
     }
 
+    function computeBendUs(curve) {
+      const bendUs = [];
+      const n = curve.curves.length;
+      if (n < 2) return bendUs;
+      const lens = curve.curves.map(c => c.getLength());
+      const tot = lens.reduce((a, b) => a + b, 0) || 1;
+      let acc = 0;
+      for (let i = 0; i < n - 1; i++) {
+        acc += lens[i];
+        const v1 = curve.curves[i].v2.clone().sub(curve.curves[i].v1).normalize();
+        const v2 = curve.curves[i + 1].v2.clone().sub(curve.curves[i + 1].v1).normalize();
+        const dot = Math.max(-1, Math.min(1, v1.dot(v2)));
+        const deg = THREE.MathUtils.radToDeg(Math.acos(dot));
+        if (deg >= 24) bendUs.push(acc / tot);
+      }
+      return bendUs;
+    }
+
     function createPipeMesh(pipe) {
       const curve = buildPipeCurve(pipe);
       if (curve.curves.length === 0) return null;
       const color = STREAM_COLORS[pipe.fluidType] || '#64748B';
-      const geo = new THREE.TubeGeometry(curve, Math.max(12, curve.curves.length * 4), 0.13, 8, false);
-      const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.42, metalness: 0.35 });
+      const nps = (pipe.serverData && pipe.serverData.nps_in) ? pipe.serverData.nps_in : 3.5;
+      const radius = Math.min(0.22, Math.max(0.09, 0.055 + nps * 0.022));
+      const tubSegs = Math.max(24, curve.curves.length * 10);
+      const radSegs = 10;
+      const geo = new THREE.TubeGeometry(curve, tubSegs, radius, radSegs, false);
+      geo.userData.tubSegs = tubSegs;
+      geo.userData.radSegs = radSegs;
+      const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.38, metalness: 0.30, transparent: true, opacity: 0.46 });
       const mesh = new THREE.Mesh(geo, mat);
       mesh.userData.pipeKey = pipe.key;
+      pipe.curve = curve;
+      pipe.bendUs = computeBendUs(curve);
       return mesh;
     }
 
@@ -706,23 +804,321 @@
       }
     }
 
-    function rebuildConnectedPipes(assetId) {
-      pipesList.forEach(p => {
-        if (p.fromId === assetId || p.toId === assetId) rebuildSinglePipe(p);
+    function paintPipeMesh(pipe, data) {
+      if (!pipe.mesh || !pipe.curve) return;
+      const mode = (data && data.contourMode) ? data.contourMode : 'Realistic PBR + Flow';
+      const meta = (data && data.contourMeta) ? data.contourMeta : { min: 0, max: 100, inverted: false };
+      const sd = pipe.serverData || null;
+      const m = sd ? sd.metrics : null;
+      const isSelected = sd ? Boolean(sd.selected) : false;
+      const isOpen = sd ? Boolean(sd.valve_open) : true;
+      const geo = pipe.mesh.geometry;
+      const mat = pipe.mesh.material;
+
+      if (hoveredPipe === pipe && currentMode === 'delete_pipe') {
+        mat.vertexColors = false;
+        mat.color.set('#ef4444');
+        mat.emissive.set('#7f1d1d');
+        mat.emissiveIntensity = 0.7;
+        mat.opacity = 0.95;
+        mat.transparent = false;
+        return;
+      }
+
+      mat.emissive.set(isSelected ? '#2563eb' : '#000000');
+      mat.emissiveIntensity = isSelected ? 0.48 : 0.0;
+
+      if (mode === 'Realistic PBR + Flow' || !m) {
+        mat.vertexColors = false;
+        mat.color.set(isOpen ? (STREAM_COLORS[pipe.fluidType] || '#64748B') : '#94a3b8');
+        mat.transparent = isOpen && (data ? data.animateFlow : true);
+        mat.opacity = mat.transparent ? 0.44 : 0.85;
+        return;
+      }
+
+      // Per-vertex contour coloring along pipe curve (with elbow corrosion spikes!)
+      const posAttr = geo.attributes.position;
+      const vCount = posAttr.count;
+      const tubSegs = geo.userData.tubSegs || 24;
+      const radSegs = geo.userData.radSegs || 10;
+      const ringSize = radSegs + 1;
+      const colors = new Float32Array(vCount * 3);
+      const bendUs = pipe.bendUs || [];
+
+      for (let i = 0; i < vCount; i++) {
+        const segIdx = Math.min(tubSegs, Math.floor(i / ringSize));
+        const u = segIdx / tubSegs;
+        let val = 0;
+        if (mode === 'Pressure (psig)') {
+          val = m.p_in + (m.p_out - m.p_in) * u;
+        } else if (mode === 'Velocity / API 14E (%)') {
+          val = m.erosion_pct;
+        } else if (mode === 'Stress (% Allowable)') {
+          val = m.stress_pct;
+        } else if (mode === 'Remaining Life (yr)') {
+          val = m.rl_yr;
+        } else if (mode === 'Water Cut / Phase (%)') {
+          val = m.wc_pct;
+        } else {
+          // Corrosion Rate (mpy): spike red directly at detected waypoint elbows!
+          let crBase = Math.max(m.cr_straight, m.cr_tol * 0.7);
+          if (m.cr_elbow > m.cr_straight * 1.05 && bendUs.length > 0) {
+            let peak = 0;
+            for (const bu of bendUs) {
+              const d = (u - bu) / 0.055;
+              peak = Math.max(peak, Math.exp(-0.5 * d * d));
+            }
+            crBase = crBase + (m.cr_elbow - crBase) * peak;
+          }
+          val = crBase;
+        }
+        const col = isOpen ? sampleColormap(normVal(val, meta.min, meta.max), meta.inverted) : new THREE.Color(0x94a3b8);
+        colors[i * 3] = col.r;
+        colors[i * 3 + 1] = col.g;
+        colors[i * 3 + 2] = col.b;
+      }
+      geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      mat.vertexColors = true;
+      mat.color.set('#ffffff');
+      mat.transparent = false;
+      mat.opacity = isOpen ? 0.94 : 0.55;
+      mat.needsUpdate = true;
+    }
+
+    function paintAssetEntry(entry, data) {
+      const mode = (data && data.contourMode) ? data.contourMode : 'Realistic PBR + Flow';
+      const meta = (data && data.contourMeta) ? data.contourMeta : { min: 0, max: 100, inverted: false };
+      const a = entry.data;
+      const m = a.metrics || null;
+      const eqType = a.type || '';
+      const isSelected = Boolean(a.selected || entry.data.id === selectedId);
+      const localBox = new THREE.Box3().setFromObject(entry.group);
+      const bMin = localBox.min, bMax = localBox.max;
+      const dy = Math.max(0.1, bMax.y - bMin.y);
+      const dx = Math.max(0.1, bMax.x - bMin.x);
+      const wcFrac = m ? Math.max(0, Math.min(1, (m.water_cut_pct || 0) / 100)) : 0.5;
+      const liqFill = (m && m.liq_fill_frac > 0) ? m.liq_fill_frac : 0.56;
+      const wp = new THREE.Vector3();
+
+      entry.group.traverse(node => {
+        if (!node.isMesh || !node.material) return;
+        const mat = node.material;
+        mat.emissive = mat.emissive || new THREE.Color(0x000000);
+        mat.emissive.set(isSelected && currentMode === 'view' ? '#2563eb' : '#000000');
+        mat.emissiveIntensity = (isSelected && currentMode === 'view') ? 0.18 : 0.0;
+
+        if (mode === 'Realistic PBR + Flow' || entry.isNew || !m) {
+          mat.vertexColors = false;
+          if (node.userData.origColor) mat.color.copy(node.userData.origColor);
+          if (node.userData.origMap !== undefined) mat.map = node.userData.origMap;
+          mat.needsUpdate = true;
+          return;
+        }
+
+        const geo = node.geometry;
+        const pos = geo.attributes.position;
+        const colors = new Float32Array(pos.count * 3);
+        for (let i = 0; i < pos.count; i++) {
+          wp.fromBufferAttribute(pos, i).applyMatrix4(node.matrixWorld);
+          const zf = Math.max(0, Math.min(1, (wp.y - bMin.y) / dy));
+          const uf = Math.max(0, Math.min(1, (wp.x - bMin.x) / dx));
+          let col;
+          if (mode === 'Water Cut / Phase (%)') {
+            if (zf < liqFill * wcFrac) col = new THREE.Color(0x0ea5e9);      // water
+            else if (zf < liqFill) col = new THREE.Color(0x16a34a);           // oil
+            else col = new THREE.Color(0xfacc15);                             // gas/vapor
+          } else {
+            let val = m.scalar || 0;
+            if (mode === 'Pressure (psig)') {
+              const hydro = (eqType === 'Storage Tank' || eqType === 'Gun Barrel') ? (1 - zf) * 8.0 : 0.0;
+              val = (m.pressure_psig || 0) + hydro;
+            } else if (mode === 'Stress (% Allowable)') {
+              const chime = Math.exp(-0.5 * (zf / 0.08) ** 2) * 0.35;
+              val = (m.stress_pct || 0) * (0.90 + chime);
+            } else if (mode === 'Corrosion Rate (mpy)') {
+              const bot = Math.exp(-0.5 * (zf / 0.22) ** 2) * 0.45;
+              const iface = Math.exp(-0.5 * ((zf - liqFill * wcFrac) / 0.12) ** 2) * 0.32;
+              const inlet = Math.exp(-0.5 * ((uf - 0.15) / 0.14) ** 2) * 0.22;
+              val = (m.cr_mpy || 0) * (0.68 + bot + iface + inlet);
+            } else if (mode === 'Remaining Life (yr)') {
+              const botPenalty = Math.exp(-0.5 * (zf / 0.22) ** 2) * 0.28;
+              val = (m.rl_yr || 0) * (1.0 - botPenalty);
+            }
+            col = sampleColormap(normVal(val, meta.min, meta.max), meta.inverted);
+          }
+          colors[i * 3] = col.r;
+          colors[i * 3 + 1] = col.g;
+          colors[i * 3 + 2] = col.b;
+        }
+        geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+        mat.vertexColors = true;
+        mat.map = null;
+        mat.color.set('#ffffff');
+        mat.needsUpdate = true;
       });
     }
 
-    function refreshPipeColors() {
-      pipesList.forEach(p => {
-        if (!p.mesh) return;
-        if (hoveredPipe === p && currentMode === 'delete_pipe') {
-          p.mesh.material.color.set('#ef4444');
-          p.mesh.material.emissive.set('#7f1d1d');
-        } else {
-          p.mesh.material.color.set(STREAM_COLORS[p.fluidType] || '#64748B');
-          p.mesh.material.emissive.set('#000000');
+    function clearOverlaysAndParticles() {
+      while (overlayGroup.children.length) {
+        const ch = overlayGroup.children[0];
+        if (ch.geometry) ch.geometry.dispose();
+        if (ch.material) ch.material.dispose();
+        overlayGroup.remove(ch);
+      }
+      particleMesh = null;
+      particleSpecs = [];
+    }
+
+    function rebuildOverlaysAndParticles(data) {
+      clearOverlaysAndParticles();
+      if (!data) return;
+
+      // 1. Subtle vessel liquid / water-cut bands in Realistic PBR + Flow mode
+      if (data.contourMode === 'Realistic PBR + Flow') {
+        assetsMap.forEach(entry => {
+          const m = entry.data.metrics;
+          if (!m || !m.liq_fill_frac || m.liq_fill_frac <= 0) return;
+          const sz = entry.boxSize;
+          const rad = Math.max(sz.x, sz.z) * 0.50 + 0.08;
+          const wcFrac = Math.max(0.05, Math.min(0.98, (m.water_cut_pct || 50) / 100));
+          const bandY = entry.data.y + Math.max(0.25, sz.y * m.liq_fill_frac * wcFrac);
+          if (entry.data.type === 'Storage Tank' || entry.data.type === 'Gun Barrel') {
+            const band = new THREE.Mesh(
+              new THREE.TorusGeometry(rad, 0.075, 8, 40),
+              new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.72 })
+            );
+            band.rotation.x = Math.PI / 2;
+            band.position.set(entry.curX + entry.centerOffset.x, bandY, entry.curZ + entry.centerOffset.z);
+            overlayGroup.add(band);
+          }
+        });
+      }
+
+      // 2. Closed-valve discs + elbow hotspot spheres on pipes
+      pipesList.forEach(pipe => {
+        if (!pipe.curve || !pipe.serverData) return;
+        const sd = pipe.serverData;
+        const m = sd.metrics;
+        if (!sd.valve_open) {
+          const mid = pipe.curve.getPointAt(0.5);
+          const disc = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.28, 0.28, 0.09, 16),
+            new THREE.MeshBasicMaterial({ color: 0xdc2626 })
+          );
+          disc.position.copy(mid);
+          overlayGroup.add(disc);
+          return;
+        }
+        if (data.showHotspots && m && m.cr_elbow > m.cr_straight * 1.15 && m.cr_elbow >= 10 && pipe.bendUs) {
+          pipe.bendUs.forEach(bu => {
+            const bp = pipe.curve.getPointAt(Math.max(0.02, Math.min(0.98, bu)));
+            const halo = new THREE.Mesh(
+              new THREE.SphereGeometry(0.27, 14, 14),
+              new THREE.MeshBasicMaterial({ color: m.cr_elbow >= 25 ? 0xdc2626 : 0xf97316, transparent: true, opacity: 0.72 })
+            );
+            halo.position.copy(bp);
+            overlayGroup.add(halo);
+          });
         }
       });
+
+      // 3. Batched InstancedMesh animated phase particles inside flowing pipes!
+      if (!data.animateFlow) return;
+      pipesList.forEach(pipe => {
+        if (!pipe.curve || !pipe.serverData || !pipe.serverData.valve_open) return;
+        const m = pipe.serverData.metrics;
+        if (!m || (m.oil_bpd + m.water_bpd + m.gas_mcfd) <= 0.1 || m.v_mix <= 0.05) return;
+        const len = pipe.curve.getLength();
+        const count = Math.max(5, Math.min(20, Math.round(len * 0.85)));
+        const speedNorm = Math.max(0.08, Math.min(0.85, (m.v_mix * 0.45 + 1.2) / Math.max(2.5, len)));
+
+        // Weighted phase coloring (green=oil, blue=water, ochre/yellow=gas)
+        const tot = Math.max(1e-6, m.oil_bpd + m.water_bpd + m.gas_mcfd * 0.35);
+        const fOil = m.oil_bpd / tot;
+        const fWat = m.water_bpd / tot;
+        for (let i = 0; i < count; i++) {
+          const frac = i / count;
+          const roll = ((i * 37) % 100) / 100;
+          let hex = 0xfacc15; // gas
+          if (m.gas_mcfd > 0.1 && m.oil_bpd + m.water_bpd < 0.1) hex = 0xfacc15;
+          else if (m.water_bpd > 0.1 && m.oil_bpd + m.gas_mcfd < 0.1) hex = 0x38bdf8;
+          else if (m.oil_bpd > 0.1 && m.water_bpd + m.gas_mcfd < 0.1) hex = 0x22c55e;
+          else if (roll < fOil) hex = 0x22c55e;
+          else if (roll < fOil + fWat) hex = 0x38bdf8;
+          else hex = 0xfacc15;
+
+          particleSpecs.push({ curve: pipe.curve, u: frac, speed: speedNorm, color: new THREE.Color(hex) });
+        }
+      });
+
+      if (particleSpecs.length > 0) {
+        const pGeo = new THREE.SphereGeometry(0.115, 10, 10);
+        const pMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+        particleMesh = new THREE.InstancedMesh(pGeo, pMat, particleSpecs.length);
+        particleMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        particleSpecs.forEach((sp, i) => {
+          particleMesh.setColorAt(i, sp.color);
+          sp.curve.getPointAt(sp.u, _tmpPos);
+          _tmpMat.compose(_tmpPos, _tmpQuat, _tmpScale);
+          particleMesh.setMatrixAt(i, _tmpMat);
+        });
+        if (particleMesh.instanceColor) particleMesh.instanceColor.needsUpdate = true;
+        particleMesh.instanceMatrix.needsUpdate = true;
+        overlayGroup.add(particleMesh);
+      }
+    }
+
+    function updateColorbar(data) {
+      if (!data || data.contourMode === 'Realistic PBR + Flow' || currentMode === 'move') {
+        colorbar.style.display = 'none';
+        return;
+      }
+      const cm = data.contourMeta;
+      cbLabel.textContent = cm.label;
+      cbUnit.textContent = cm.unit;
+      const cssStops = CMAP_STOPS.map(([t, hex]) => `#${hex.toString(16).padStart(6, '0')} ${Math.round((cm.inverted ? (1 - t) : t) * 100)}%`);
+      if (cm.inverted) cssStops.reverse();
+      cbBar.style.background = `linear-gradient(to right, ${cssStops.join(', ')})`;
+      cbMin.textContent = `${cm.min}`;
+      cbMean.textContent = `avg ${cm.mean}`;
+      cbMax.textContent = `${cm.max}`;
+      cbThr.textContent = cm.threshold !== null ? `Screening limit: ${cm.threshold} ${cm.unit}` : '';
+      colorbar.style.display = 'flex';
+    }
+
+    function applyVisualState(data) {
+      currentData = data;
+      // Sync updated server metrics onto existing assets & pipes without touching geometry/camera!
+      const assetById = new Map((data.assets || []).map(a => [a.id, a]));
+      assetsMap.forEach((entry, id) => {
+        const fresh = assetById.get(id);
+        if (fresh) {
+          entry.data = fresh;
+          if (entry.labelEl) {
+            entry.labelEl.style.display = data.showLabels ? 'block' : 'none';
+            entry.labelEl.style.borderBottom = `3px solid ${fresh.ring_color}`;
+          }
+        }
+        paintAssetEntry(entry, data);
+      });
+
+      const pipeById = new Map((data.pipes || []).map(p => [p.id, p]));
+      pipesList.forEach(p => {
+        if (p.dbId !== null && pipeById.has(p.dbId)) {
+          p.serverData = pipeById.get(p.dbId);
+        }
+        paintPipeMesh(p, data);
+      });
+
+      selectedId = (data.selectedEntity && data.selectedEntity.kind === 'asset') ? data.selectedEntity.id : null;
+      refreshRingColors();
+      refreshLabelClasses();
+      rebuildOverlaysAndParticles(data);
+      updateColorbar(data);
+    }
+
+    function refreshPipeColors() {
+      pipesList.forEach(p => paintPipeMesh(p, currentData));
     }
 
     function rebuildPreview() {
@@ -856,10 +1252,23 @@
       return raycaster.ray.intersectPlane(plane, pt);
     }
 
-    // ---- Event handlers --------------------------------------------------
+    function rebuildConnectedPipes(assetId) {
+      pipesList.forEach(p => {
+        if (p.fromId === assetId || p.toId === assetId) {
+          rebuildSinglePipe(p);
+          paintPipeMesh(p, currentData);
+        }
+      });
+    }
+
     canvas.addEventListener('pointerdown', (ev) => {
       if (ev.button !== 0) return; // Right/middle drag always orbits!
       if (!currentData) return;
+
+      if (currentMode === 'view') {
+        viewDownPt = { x: ev.clientX, y: ev.clientY };
+        return;
+      }
 
       if (currentMode === 'move') {
         setPointer(ev);
@@ -1009,6 +1418,7 @@
           if (!p.isNew && p.dbId !== null) deletedDbPipeIds.add(p.dbId);
           undoStack.push({ type: 'del_pipe', pipe: { ...p, mesh: null } });
           hoveredPipe = null;
+          rebuildOverlaysAndParticles(currentData);
           updateDirtyUI();
         }
       }
@@ -1036,23 +1446,42 @@
       }
 
       if (currentMode === 'view') {
+        const rect = renderer.domElement.getBoundingClientRect();
         const aid = hitAsset(ev);
         if (aid !== null && assetsMap.has(aid)) {
           const a = assetsMap.get(aid).data;
-          const rect = renderer.domElement.getBoundingClientRect();
+          const m = a.metrics || {};
           tooltip.style.display = 'block';
           tooltip.style.left = Math.min(rect.width - 305, ev.clientX - rect.left + 14) + 'px';
           tooltip.style.top = Math.max(48, ev.clientY - rect.top + 14) + 'px';
           tooltip.innerHTML =
             `<b>${a.tag} — ${a.name}</b><br>` +
-            `${a.site} • ${a.type} (${a.material})<br>` +
+            `${a.type} (${a.material})<br>` +
+            `${a.rates || ''}<br>` +
             `Status: <span style="color:${a.ring_color};font-weight:700">${a.status}</span> • RL: ${a.rl}<br>` +
             `Modeled CR: ${a.cr_modeled} | Meas: ${a.cr_measured}<br>` +
-            `${a.ptwc}<br>` +
-            `<span style="color:#fcd34d">Alerts: ${a.alerts}</span>`;
-        } else {
-          tooltip.style.display = 'none';
+            `${a.ptwc}` + (m.sizing_status ? ` • Sizing: ${m.sizing_status}` : '') + `<br>` +
+            `<span style="color:#fcd34d">Click to inspect / What-If</span>`;
+          return;
         }
+        const p = hitPipe(ev);
+        if (p && p.serverData) {
+          const sd = p.serverData;
+          const m = sd.metrics;
+          tooltip.style.display = 'block';
+          tooltip.style.left = Math.min(rect.width - 305, ev.clientX - rect.left + 14) + 'px';
+          tooltip.style.top = Math.max(48, ev.clientY - rect.top + 14) + 'px';
+          tooltip.innerHTML =
+            `<b>${sd.pipe_tag} (${sd.nps_in}" ${sd.schedule})</b> • ${sd.valve_open ? 'OPEN' : 'CLOSED'}<br>` +
+            `${sd.from_tag} → ${sd.to_tag} (${sd.fluid_type})<br>` +
+            `Flow: ${m.oil_bpd} oil / ${m.water_bpd} H₂O / ${m.gas_mcfd} Mcf<br>` +
+            `P: ${m.p_in} → ${m.p_out} psig (ΔP ${m.dp_psi} psi)<br>` +
+            `V: ${m.v_mix} / ${m.v_erosional} ft/s (${m.erosion_pct}% API 14E)<br>` +
+            `CR: ${m.cr_straight} mpy (elbow ${m.cr_elbow}, TOL ${m.cr_tol})<br>` +
+            `<span style="color:#fcd34d">Click to resize / toggle valve</span>`;
+          return;
+        }
+        tooltip.style.display = 'none';
       } else if (currentMode === 'draw' || (currentMode === 'connect' && connectSourceId !== null)) {
         const pt = intersectPlane(ev, pipeDrawPlane);
         if (pt) {
@@ -1081,7 +1510,23 @@
       }
     });
 
-    window.addEventListener('pointerup', () => {
+    window.addEventListener('pointerup', (ev) => {
+      if (currentMode === 'view' && viewDownPt) {
+        const dist = Math.hypot(ev.clientX - viewDownPt.x, ev.clientY - viewDownPt.y);
+        viewDownPt = null;
+        if (dist < 5 && ev.target === canvas) {
+          const aid = hitAsset(ev);
+          if (aid !== null && typeof aid === 'number') {
+            emitValue({ action: 'select', kind: 'asset', id: aid, nonce: Date.now() });
+            return;
+          }
+          const p = hitPipe(ev);
+          if (p && p.dbId !== null) {
+            emitValue({ action: 'select', kind: 'pipe', id: p.dbId, nonce: Date.now() });
+            return;
+          }
+        }
+      }
       if (!dragState) return;
       const e = dragState.asset;
       const changed = Math.abs(e.curX - dragState.startX) > 0.005 || Math.abs(e.curZ - dragState.startZ) > 0.005 || Math.abs(e.curRot - dragState.startRot) > 0.1;
@@ -1278,6 +1723,7 @@
         waypoints: p.waypointsFt || [],
       }));
       const payload = {
+        action: 'save_layout',
         save_nonce: Date.now(),
         new_assets: Array.from(newAssetRecords.values()),
         deleted_asset_ids: Array.from(deletedDbAssetIds),
@@ -1298,6 +1744,7 @@
     function clearWorld() {
       while (worldGroup.children.length) worldGroup.remove(worldGroup.children[0]);
       while (pipeGroup.children.length) pipeGroup.remove(pipeGroup.children[0]);
+      clearOverlaysAndParticles();
       clearGizmo();
       clearDraft();
       labelsDiv.innerHTML = '';
@@ -1375,13 +1822,17 @@
           notes: p.notes || '',
           waypointsFt: p.waypoints || [],
           mesh: null,
+          curve: null,
+          bendUs: [],
           isNew: false,
+          serverData: p,
         };
         pipesList.push(item);
         rebuildSinglePipe(item);
       });
 
-      if (!worldBox.isEmpty()) {
+      const siteChanged = data.defaultSite !== lastDefaultSite;
+      if (!worldBox.isEmpty() && (!hasLoadedOnce || siteChanged)) {
         const c = worldBox.getCenter(new THREE.Vector3());
         const s = worldBox.getSize(new THREE.Vector3());
         const maxD = Math.max(s.x, s.z, 12);
@@ -1391,12 +1842,15 @@
         controls.target.copy(initialCamTarget);
         controls.update();
       }
+      hasLoadedOnce = true;
+      lastDefaultSite = data.defaultSite;
+
+      applyVisualState(data);
 
       if (currentMode === 'move' && selectedId !== null) {
         attachGizmo(selectedId);
         updateInspector();
       }
-      refreshLabelClasses();
       loadingEl.style.display = 'none';
       updateStatusHint();
     }
@@ -1408,6 +1862,10 @@
       const h = canvas.parentElement.clientHeight || frameHeight;
       assetsMap.forEach(entry => {
         if (!entry.labelEl) return;
+        if (currentData && !currentData.showLabels) {
+          entry.labelEl.style.display = 'none';
+          return;
+        }
         projVec.copy(entry.labelPos).project(camera);
         if (projVec.z < -1 || projVec.z > 1) {
           entry.labelEl.style.display = 'none';
@@ -1425,13 +1883,34 @@
       if (!event.data || event.data.type !== 'streamlit:render') return;
       const payload = event.data.args && event.data.args.payload;
       if (!payload) return;
-      if (payload.stateHash && payload.stateHash === lastStateHash) return;
+      if (payload.layoutHash && payload.layoutHash === lastLayoutHash && hasLoadedOnce) {
+        if (payload.visualHash !== lastVisualHash) {
+          lastVisualHash = payload.visualHash;
+          lastStateHash = payload.stateHash || null;
+          applyVisualState(payload);
+        }
+        return;
+      }
+      lastLayoutHash = payload.layoutHash || null;
+      lastVisualHash = payload.visualHash || null;
       lastStateHash = payload.stateHash || null;
       loadFacility(payload);
     });
 
-    (function animate() {
+    (function animate(now) {
       requestAnimationFrame(animate);
+      const dt = Math.min(0.08, Math.max(0.0, ((now || performance.now()) - lastFrameTime) / 1000));
+      lastFrameTime = now || performance.now();
+      if (particleMesh && particleSpecs.length > 0) {
+        for (let i = 0; i < particleSpecs.length; i++) {
+          const sp = particleSpecs[i];
+          sp.u = (sp.u + dt * sp.speed) % 1.0;
+          sp.curve.getPointAt(sp.u, _tmpPos);
+          _tmpMat.compose(_tmpPos, _tmpQuat, _tmpScale);
+          particleMesh.setMatrixAt(i, _tmpMat);
+        }
+        particleMesh.instanceMatrix.needsUpdate = true;
+      }
       controls.update();
       renderer.render(scene, camera);
       updateLabels();

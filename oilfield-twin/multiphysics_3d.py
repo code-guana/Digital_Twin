@@ -237,7 +237,7 @@ def _evaluate_point_field(
     liq_top_frac = 0.72 if eq_type == "Gun Barrel" else (0.68 if eq_type == "Storage Tank" else 0.56)
     if eq_type == "Storage Tank" and cond.water_cut_pct < 15.0:
         water_top_frac = max(0.08, liq_top_frac * max(wc_frac, 0.08))
-    elif eq_type == "Well":
+    elif eq_type in {"Well", "Flare", "Water Disposal (SWD)"}:
         water_top_frac = 0.52
         liq_top_frac = 0.78
     else:
@@ -306,7 +306,7 @@ def _evaluate_point_field(
             mult += 0.85 * floor_prox
             mult += (0.68 if eq_type == "Gun Barrel" else 0.38) * iface_prox
             mult += (0.35 if cond.h2s_ppm > 20 else 0.18) * vapor_prox
-        elif eq_type == "Well":
+        elif eq_type in {"Well", "Flare", "Water Disposal (SWD)"}:
             # Choke / wing impingement hotspot
             mult += 0.95 * _gauss(u_norm - 0.68, 0.11)
             mult += 0.35 * _gauss(z_frac - 0.28, 0.18)
@@ -340,7 +340,7 @@ def _evaluate_point_field(
         # Burner / firetube local warming on 3-phase separator (treater)
         if eq_type == "3-Phase Separator":
             temp += 22.0 * _gauss(u_norm - 0.16, 0.14) * _gauss(z_frac - 0.30, 0.22)
-        elif eq_type == "Well":
+        elif eq_type in {"Well", "Flare", "Water Disposal (SWD)"}:
             temp = t_proc - 10.0 * max(0.0, z_frac - 0.5)
         return temp
 
@@ -480,7 +480,7 @@ def _build_vessel_contour_mesh(
                 leg_grid.append(row)
             cm.add_structured_grid(leg_grid, wrap_v=True, wire_step_u=4, wire_step_v=5)
 
-    elif eq_type == "Well":
+    elif eq_type in {"Well", "Flare", "Water Disposal (SWD)"}:
         # Vertical wellhead tree + choke/wing arm
         nu, nv = 28, 32
         body_r = max(0.45, r * 0.60)
@@ -857,7 +857,7 @@ def build_water_oil_cut_figure(
             _add_simple_cylinder_z(zone_m, 0.0, 0.0, base_z, base_z + 1.4, r * 0.96)
             note = "Vertical Separator: **lower liquid sump** (continuous water wetting) & upper wet-gas demister zone."
 
-    elif eq_type == "Well":
+    elif eq_type in {"Well", "Flare", "Water Disposal (SWD)"}:
         body_r = max(0.35, r * 0.45)
         water_h = max(0.8, length * 0.52 * max(0.2, wc))
         oil_h = max(0.5, length * 0.52 - water_h)
